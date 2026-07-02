@@ -102,6 +102,7 @@ function main() {
     requestAnimationFrame(render);
 
     initImageEditBlog();
+    onVideoModeChange(); // 初始化视频模式 UI 状态
 }
 
 // Draw the scene repeatedly
@@ -377,6 +378,8 @@ function loadImage(event) {
     reader.onload = function(e) {
         const img = new Image();
         img.onload = function() {
+            // 停止视频播放（如果有）
+            stopVideoPlayback();
             // 创建纹理并加载图片
             const textureInfo = loadTextureByImage(mGl, img);
             mPlaneTextureInfo = textureInfo; // 更新全局纹理信息
@@ -550,6 +553,13 @@ function drawScene(gl, programInfo, buffers, deltaTime) {
     
     // Tell WebGL to use our program when drawing
     gl.useProgram(programInfo.program);
+
+    // ── Update video texture from current frame ──
+    if (mIsVideoPlaying && mVideoElement && !mVideoElement.paused && mVideoElement.readyState > 1) {
+        gl.bindTexture(gl.TEXTURE_2D, mPlaneTextureInfo.texture);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mVideoElement);
+    }
 
     // Specify the diffuseTexture to map onto the faces.
     // Tell WebGL we want to affect diffuseTexture unit 0
@@ -1299,6 +1309,7 @@ function applyAiResult() {
     if (!mLastAiResultUrl) return;
     const img = new Image();
     img.onload = function () {
+        stopVideoPlayback();
         mPlaneTextureInfo = loadTextureByImage(mGl, img);
         mScale = 1.0; mTransX = 0; mTransY = 0;
         mPitching = 0; mYawing = 0; mRolling = 0;
@@ -1464,4 +1475,654 @@ function editWithAI() {
         setStatus('❌ 处理失败: ' + error.message, 'error');
         setButtonLoading(false);
     });
+}
+
+// ============================================================
+// AI 视频生成 (Agnes Video V2.0)
+// ============================================================
+
+var mVideoElement = null;        // <video>用于画布纹理的实时帧更新
+var mVideoTexture = null;        // WebGL纹理对象（视频专用）
+var mIsVideoPlaying = false;     // 画布当前是否正在播放视频
+var mLastVideoResultUrl = null;  // API返回的MP4视频URL
+var mVideoPollingTimer = null;   // 轮询定时器ID
+
+var mLastVideoOriginalUrl = null; // API调用前截取的原始图像
+
+/**
+ * 视频模式切换（显示/隐藏提示）
+ */
+function onVideoModeChange() {
+    var mode = document.getElementById('id_video_mode').value;
+    var urlRow = document.getElementById('id_video_image_url_row');
+    // 图生视频模式显示图片 URL 输入框
+    urlRow.style.display = (mode === 'img2vid') ? 'block' : 'none';
+}
+
+/**
+ * 设置视频按钮加载态
+ */
+function setVideoButtonLoading(loading) {
+    var btn = document.getElementById('id_video_submit_btn');
+    if (loading) {
+        btn.classList.add('is-loading');
+        btn.disabled = true;
+    } else {
+        btn.classList.remove('is-loading');
+        btn.disabled = false;
+    }
+}
+
+/**
+ * 设置视频状态栏
+ */
+function setVideoStatus(msg, type) {
+    var el = document.getElementById('id_video_status');
+    el.textContent = msg;
+    el.className = 'ai-status';
+    el.style.display = 'block';
+    if (type === 'error') el.classList.add('is-error');
+    if (type === 'success') el.classList.add('is-success');
+}
+
+/**
+ * 设置进度条
+ */
+function setVideoProgress(percent, text) {
+    var bar = document.getElementById('id_video_progress');
+    bar.classList.add('is-visible');
+    document.getElementById('id_video_progress_fill').style.width = percent + '%';
+    document.getElementById('id_video_progress_text').textContent = text || '';
+}
+
+
+/**
+ * 设置分辨率参数到请求体
+ */
+function setResolutionParams(requestBody, resolution) {
+    if (resolution === '480p') {
+        requestBody.width = 854; requestBody.height = 480;
+    } else if (resolution === '720p') {
+        requestBody.width = 1280; requestBody.height = 720;
+    } else if (resolution === '1080p') {
+        requestBody.width = 1920; requestBody.height = 1080;
+    }
+}
+
+/**
+ * 上传 base64 图片到免费图床服务，获取公开可访问的 URL
+ * 依次尝试多个服务作为备用
+ */
+function uploadImageToUrl(base64Data) {
+    setVideoStatus('⏳ 正在上传图片到图床...', '');
+    setVideoProgress(3, '上传图片中...');
+
+    // 将 base64 转成 Blob 用于 multipart 上传
+    function base64ToBlob(b64) {
+        var byteChars = atob(b64);
+        var byteNums = new Array(byteChars.length);
+        for (var i = 0; i < byteChars.length; i++) {
+            byteNums[i] = byteChars.charCodeAt(i);
+        }
+        var byteArray = new Uint8Array(byteNums);
+        return new Blob([byteArray], {type: 'image/png'});
+    }
+
+    // 方案2: 尝试 FreeImage.Host 上传（备用）
+    function tryFreeImage() {
+        var formData = new FormData();
+        formData.append('source', base64Data);
+        formData.append('type', 'base64');
+        formData.append('action', 'upload');
+        return fetch('https://freeimage.host/api/1/upload?key=6d207e02198a847aa98d0a2a901485a5', {
+            method: 'POST',
+            body: formData
+        })
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+            if (data.status_code === 200 && data.image && data.image.url) {
+                console.log('Image uploaded to FreeImage:', data.image.url);
+                return data.image.url;
+            }
+            throw new Error('FreeImage upload failed');
+        });
+    }
+
+    // 方案3: 尝试 Imgur 匿名上传（最后备用）
+    function tryImgur() {
+        return fetch('https://api.imgur.com/3/image', {
+            method: 'POST',
+            headers: {
+                'Authorization': 'Client-ID 546c25a59c58ad7',
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ image: base64Data, type: 'base64' })
+        })
+        .then(function (res) {
+            if (!res.ok) throw new Error('Imgur HTTP ' + res.status);
+            return res.json();
+        })
+        .then(function (data) {
+            if (data.success && data.data && data.data.link) {
+                var url = data.data.link;
+                if (url.indexOf('http:') === 0) url = 'https' + url.substring(4);
+                console.log('Image uploaded to Imgur:', url);
+                return url;
+            }
+            throw new Error('Imgur upload failed');
+        });
+    }
+
+    // 方案1: 尝试 SM.MS 上传（无需 API key，返回纯净图片 URL）
+    function trySmms() {
+        var blob = base64ToBlob(base64Data);
+        var file = new File([blob], 'canvas.png', {type: 'image/png'});
+        var formData = new FormData();
+        formData.append('smfile', file);
+        // 使用 CORS 代理
+        return fetch('https://sm.ms/api/v2/upload', {
+            method: 'POST',
+            body: formData
+        })
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+            if (data.success && data.data && data.data.url) {
+                var url = 'https://' + data.data.url;
+                console.log('Image uploaded to SM.MS:', url);
+                return url;
+            }
+            throw new Error('SM.MS upload failed');
+        });
+    }
+
+    // 依次尝试：SM.MS → FreeImage → Imgur
+    return trySmms()
+        .catch(function (err) {
+            console.warn('SM.MS upload failed:', err);
+            setVideoStatus('⏳ SM.MS 上传失败，尝试 FreeImage...', '');
+            return tryFreeImage();
+        })
+        .catch(function (err) {
+            console.warn('FreeImage upload failed:', err);
+            setVideoStatus('⏳ FreeImage 上传失败，尝试 Imgur...', '');
+            return tryImgur();
+        })
+        .catch(function (err) {
+            console.warn('Imgur upload failed:', err);
+            throw new Error('所有图床上传失败，请手动粘贴图片 URL');
+        });
+}
+
+/**
+ * 捕获当前画布并填充到图片 URL 输入框
+ */
+function captureAndFillImageUrl() {
+    var dataUrl = captureCanvasDataUrl();
+    if (!dataUrl) {
+        alert('无法截取当前画布');
+        return;
+    }
+    setVideoStatus('⏳ 正在上传图片到图床...', '');
+    setVideoProgress(3, '上传中...');
+
+    var rawBase64 = dataUrl;
+    if (rawBase64.indexOf('base64,') > 0) {
+        rawBase64 = rawBase64.substring(rawBase64.indexOf('base64,') + 7);
+    }
+
+    uploadImageToUrl(rawBase64)
+        .then(function (url) {
+            document.getElementById('id_video_image_url').value = url;
+            setVideoStatus('✅ 图片已上传，URL 已填入输入框 ✅ 可点击「生成视频」继续', 'success');
+            setVideoProgress(100, '✅ 上传完成');
+            setTimeout(function () {
+                document.getElementById('id_video_status').style.display = 'none';
+                document.getElementById('id_video_progress').classList.remove('is-visible');
+            }, 5000);
+        })
+        .catch(function (err) {
+            setVideoStatus('❌ ' + err.message, 'error');
+            setVideoProgress(0, '❌ 上传失败');
+        });
+}
+
+/**
+ * 主入口：调用 Agnes Video V2.0 API 生成视频
+ */
+function generateVideo() {
+    var apiKey = document.getElementById('id_api_key').value.trim();
+    var prompt = document.getElementById('id_video_prompt').value.trim();
+    var mode = document.getElementById('id_video_mode').value;
+    var numFrames = parseInt(document.getElementById('id_video_duration').value);
+    var resolution = document.getElementById('id_video_resolution').value;
+
+    if (!apiKey) { alert('请输入 API Key'); return; }
+    if (!prompt) { alert('请输入提示词'); return; }
+
+    // 隐藏之前的结果
+    discardVideoResult();
+    document.getElementById('id_video_status').style.display = 'none';
+    document.getElementById('id_video_progress').classList.remove('is-visible');
+
+    setVideoButtonLoading(true);
+    setVideoStatus('⏳ 正在准备视频生成请求...', '');
+
+    // 构建请求体
+    var requestBody = {
+        model: 'agnes-video-v2.0',
+        prompt: prompt,
+        num_frames: numFrames,
+        frame_rate: 24
+    };
+
+    // 图生视频模式
+    if (mode === 'img2vid') {
+        var userImageUrl = document.getElementById('id_video_image_url').value.trim();
+
+        // 如果用户提供了 URL，直接使用
+        if (userImageUrl) {
+            requestBody.image = userImageUrl;
+            mLastVideoOriginalUrl = userImageUrl;
+            setVideoStatus('⏳ 使用用户提供的图片 URL...', '');
+        } else {
+            // 没有提供 URL，尝试从当前画布捕获并上传
+            setVideoStatus('⏳ 正在截取当前画布图像...', '');
+            var imageDataUrl = captureCanvasDataUrl();
+            if (!imageDataUrl) {
+                setVideoStatus('❌ 截取图像失败', 'error');
+                setVideoButtonLoading(false);
+                return;
+            }
+            mLastVideoOriginalUrl = imageDataUrl;
+
+            // 去掉 data URI 前缀，获取纯 base64 数据
+            var rawBase64 = imageDataUrl;
+            if (rawBase64.indexOf('base64,') > 0) {
+                rawBase64 = rawBase64.substring(rawBase64.indexOf('base64,') + 7);
+            }
+
+            // 上传图片到图床获得公开可访问的 URL
+            var uploadResult = uploadImageToUrl(rawBase64);
+            // 等上传完成后才提交任务
+            uploadResult.then(function (imageUrl) {
+                // 上传成功后自动填入 URL 框，方便用户知道上传结果
+                document.getElementById('id_video_image_url').value = imageUrl;
+                requestBody.image = imageUrl;
+
+                // 设置分辨率
+                if (resolution === 'auto') {
+                    var w = mPlaneTextureInfo ? mPlaneTextureInfo.width : 1152;
+                    var h = mPlaneTextureInfo ? mPlaneTextureInfo.height : 768;
+                    requestBody.width = w;
+                    requestBody.height = h;
+                } else {
+                    setResolutionParams(requestBody, resolution);
+                }
+
+                submitVideoTask(apiKey, requestBody);
+            }).catch(function (err) {
+                setVideoStatus('❌ 图片上传失败: ' + err.message + '。请手动粘贴图片 URL 到上方输入框。', 'error');
+                setVideoButtonLoading(false);
+            });
+            return; // 等上传完成后才提交任务
+        }
+    }
+
+    // 设置分辨率参数（共用逻辑）
+    if (mode === 'img2vid') {
+        if (resolution === 'auto') {
+            var w = mPlaneTextureInfo ? mPlaneTextureInfo.width : 1152;
+            var h = mPlaneTextureInfo ? mPlaneTextureInfo.height : 768;
+            requestBody.width = w;
+            requestBody.height = h;
+        } else {
+            setResolutionParams(requestBody, resolution);
+        }
+        submitVideoTask(apiKey, requestBody);
+        return;
+    }
+
+    // 文生视频模式：设置分辨率并提交任务
+    if (mode === 'txt2vid') {
+        if (resolution === 'auto') {
+            requestBody.width = 1152;
+            requestBody.height = 768;
+        } else {
+            setResolutionParams(requestBody, resolution);
+        }
+        submitVideoTask(apiKey, requestBody);
+    }
+}
+
+/**
+ * 提交视频生成任务到 API
+ */
+function submitVideoTask(apiKey, requestBody) {
+    setVideoStatus('⏳ 正在提交视频生成任务...', '');
+    setVideoProgress(0, '提交任务中...');
+
+    fetch('https://apihub.agnes-ai.com/v1/videos', {
+        method: 'POST',
+        headers: {
+            'Authorization': 'Bearer ' + apiKey,
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(requestBody)
+    })
+    .then(function (res) {
+        if (!res.ok) {
+            return res.json().then(function (err) { throw new Error(JSON.stringify(err)); });
+        }
+        return res.json();
+    })
+    .then(function (data) {
+        var videoId = data.video_id || data.id;
+        console.log('Video task created:', videoId, data);
+        setVideoProgress(5, '✅ 任务已提交，排队中...');
+        setVideoStatus('⏳ 视频生成中（排队中）...', '');
+
+        // 开始轮询
+        pollVideoResult(videoId, apiKey);
+    })
+    .catch(function (error) {
+        console.error('Video task creation error:', error);
+        setVideoStatus('❌ 创建任务失败: ' + error.message, 'error');
+        setVideoButtonLoading(false);
+    });
+}
+
+/**
+ * 轮询视频生成结果
+ */
+var mPollRetryCount = 0; // 轮询重试计数（用于退避）
+
+function pollVideoResult(videoId, apiKey) {
+    if (mVideoPollingTimer) {
+        clearTimeout(mVideoPollingTimer);
+        mVideoPollingTimer = null;
+    }
+
+    fetch('https://apihub.agnes-ai.com/agnesapi?video_id=' + videoId, {
+        method: 'GET',
+        headers: {
+            'Authorization': 'Bearer ' + apiKey
+        }
+    })
+    .then(function (res) {
+        if (res.status === 429) {
+            // 限流：递增退避
+            mPollRetryCount++;
+            var backoff = Math.min(5000 * Math.pow(2, mPollRetryCount), 30000);
+            console.warn('Rate limited, backing off ' + backoff + 'ms (attempt ' + mPollRetryCount + ')');
+            setVideoStatus('⏳ API 限流，等待 ' + (backoff/1000) + ' 秒后重试...', '');
+            mVideoPollingTimer = setTimeout(function () {
+                pollVideoResult(videoId, apiKey);
+            }, backoff);
+            return; // 不继续处理
+        }
+        if (!res.ok) {
+            throw new Error('Polling failed: ' + res.status);
+        }
+        mPollRetryCount = 0; // 成功后重置
+        return res.json();
+    })
+    .then(function (data) {
+        if (!data) return; // 429 情况已处理
+        var status = data.status;
+        var progress = data.progress || 0;
+
+        if (status === 'queued') {
+            setVideoProgress(10, '📋 排队中...');
+            setVideoStatus('⏳ 视频生成任务排队中...', '');
+            mVideoPollingTimer = setTimeout(function () {
+                pollVideoResult(videoId, apiKey);
+            }, 5000);
+        } else if (status === 'in_progress') {
+            var pct = Math.max(15, Math.min(90, progress));
+            setVideoProgress(pct, '🎬 视频生成中 (' + pct + '%)');
+            setVideoStatus('⏳ AI 正在生成视频...', '');
+            mVideoPollingTimer = setTimeout(function () {
+                pollVideoResult(videoId, apiKey);
+            }, 5000);
+        } else if (status === 'completed') {
+            setVideoProgress(100, '✅ 视频生成完成!');
+            setVideoStatus('✅ 生成完成！可点击「下载视频」或「应用到画布」', 'success');
+
+            var videoUrl = data.remixed_from_video_id || data.video_url || data.url || '';
+            var videoSize = data.size || '';
+
+            if (videoUrl) {
+                showVideoResult(videoUrl, videoSize);
+            } else {
+                setVideoStatus('❌ 未找到视频URL', 'error');
+            }
+            setVideoButtonLoading(false);
+        } else if (status === 'failed') {
+            var errMsg = data.error || '未知错误';
+            if (typeof errMsg === 'object') errMsg = JSON.stringify(errMsg);
+            setVideoStatus('❌ 视频生成失败: ' + errMsg, 'error');
+            setVideoProgress(0, '❌ 生成失败');
+            setVideoButtonLoading(false);
+        } else {
+            setVideoProgress(progress, '⏳ 状态: ' + status);
+            mVideoPollingTimer = setTimeout(function () {
+                pollVideoResult(videoId, apiKey);
+            }, 5000);
+        }
+    })
+    .catch(function (error) {
+        console.error('Polling error:', error);
+        // 429 已经在前面处理了，其他错误继续重试
+        setVideoStatus('⏳ 网络错误，5秒后重试...', '');
+        mVideoPollingTimer = setTimeout(function () {
+            pollVideoResult(videoId, apiKey);
+        }, 5000);
+    });
+}
+
+/**
+ * 显示视频结果
+ */
+function showVideoResult(videoUrl, videoSize) {
+    mLastVideoResultUrl = videoUrl;
+
+    var player = document.getElementById('id_video_player');
+    player.src = videoUrl;
+
+    var info = document.getElementById('id_video_info');
+    info.textContent = videoSize ? '分辨率: ' + videoSize : '视频已就绪';
+
+    // 显示结果面板
+    document.getElementById('id_video_result').classList.add('is-visible');
+}
+
+/**
+ * 下载视频文件
+ */
+function downloadVideoResult() {
+    if (!mLastVideoResultUrl) return;
+    var a = document.createElement('a');
+    a.href = mLastVideoResultUrl;
+    a.download = 'agnes-video-' + Date.now() + '.mp4';
+    a.target = '_blank';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+}
+
+/**
+ * 将视频应用到画布（fitCenter 渲染播放）
+ */
+function applyVideoToCanvas() {
+    if (!mLastVideoResultUrl) return;
+
+    setVideoStatus('⏳ 正在加载视频到画布...', '');
+    // 停止之前的视频播放
+    stopVideoPlayback();
+
+    // 先尝试直接加载（服务器可能支持 CORS）
+    tryLoadVideoAsBlob(mLastVideoResultUrl)
+        .then(function (blobUrl) {
+            startCanvasPlayback(blobUrl);
+        })
+        .catch(function (err) {
+            console.warn('Video blob load failed:', err);
+            setVideoStatus('⚠️ 视频服务器不支持跨域播放，无法应用到画布。请使用「下载视频」按钮保存。', 'error');
+            setVideoButtonLoading(false);
+        });
+}
+
+/**
+ * 尝试将远程视频通过 CORS 代理加载为 Blob，返回同源 blob URL
+ * 顺序尝试多个代理服务
+ */
+function tryLoadVideoAsBlob(videoUrl) {
+    var proxies = [
+        'https://corsproxy.io/?url=',
+        'https://api.allorigins.win/raw?url=',
+    ];
+
+    // 先尝试直接 fetch（如果服务器支持 CORS 则无需代理）
+    function tryDirect() {
+        return fetch(videoUrl, { mode: 'cors' })
+            .then(function (r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.blob();
+            })
+            .then(function (blob) { return URL.createObjectURL(blob); });
+    }
+
+    function tryProxy(index) {
+        if (index >= proxies.length) return Promise.reject(new Error('所有代理均失败'));
+        var proxyUrl = proxies[index] + encodeURIComponent(videoUrl);
+        return fetch(proxyUrl)
+            .then(function (r) {
+                if (!r.ok) throw new Error('Proxy HTTP ' + r.status);
+                return r.blob();
+            })
+            .then(function (blob) { return URL.createObjectURL(blob); })
+            .catch(function () { return tryProxy(index + 1); });
+    }
+
+    return tryDirect()
+        .catch(function () {
+            console.log('Direct CORS fetch failed, trying proxy...');
+            return tryProxy(0);
+        });
+}
+
+/**
+ * 使用视频 blob URL 开始画布播放
+ */
+function startCanvasPlayback(blobUrl) {
+    // 创建 video 元素
+    var video = document.createElement('video');
+    video.src = blobUrl;
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.autoplay = true;
+
+    // 创建 WebGL 纹理
+    var texture = mGl.createTexture();
+    mGl.bindTexture(mGl.TEXTURE_2D, texture);
+    var level = 0;
+    var internalFormat = mGl.RGBA;
+    var width = 1;
+    var height = 1;
+    var border = 0;
+    var srcFormat = mGl.RGBA;
+    var srcType = mGl.UNSIGNED_BYTE;
+    var pixel = new Uint8Array([0, 0, 0, 255]);
+    mGl.texImage2D(mGl.TEXTURE_2D, level, internalFormat, width, height, border, srcFormat, srcType, pixel);
+    mGl.texParameteri(mGl.TEXTURE_2D, mGl.TEXTURE_WRAP_S, mGl.CLAMP_TO_EDGE);
+    mGl.texParameteri(mGl.TEXTURE_2D, mGl.TEXTURE_WRAP_T, mGl.CLAMP_TO_EDGE);
+    mGl.texParameteri(mGl.TEXTURE_2D, mGl.TEXTURE_MIN_FILTER, mGl.LINEAR);
+    mGl.texParameteri(mGl.TEXTURE_2D, mGl.TEXTURE_MAG_FILTER, mGl.LINEAR);
+
+    mVideoElement = video;
+    mVideoTexture = texture;
+
+    // 初始化纹理信息（尺寸在加载后更新）
+    mPlaneTextureInfo = {
+        texture: texture,
+        width: 640,
+        height: 480,
+        aspectRatio: 640 / 480
+    };
+
+    // 等待视频元数据加载完成
+    video.addEventListener('loadedmetadata', function () {
+        mPlaneTextureInfo.width = video.videoWidth;
+        mPlaneTextureInfo.height = video.videoHeight;
+        mPlaneTextureInfo.aspectRatio = video.videoWidth / video.videoHeight;
+        console.log('Video loaded:', video.videoWidth, 'x', video.videoHeight);
+    });
+
+    video.addEventListener('canplay', function () {
+        video.play().catch(function (e) { console.warn('Video play failed:', e); });
+        mIsVideoPlaying = true;
+    });
+
+    // 重置所有变换
+    mScale = 1.0;
+    mTransX = 0;
+    mTransY = 0;
+    mPitching = 0;
+    mYawing = 0;
+    mRolling = 0;
+    mMirrorX = 1.0;
+    mMirrorY = 1.0;
+
+    // 确保渲染循环在运行
+    if (!mContinuous) {
+        mContinuous = true;
+        requestAnimationFrame(render);
+    }
+
+    // 隐藏结果面板
+    discardVideoResult();
+
+    setVideoStatus('✅ 视频已应用到画布（fitCenter 模式播放）', 'success');
+    setTimeout(function () {
+        var el = document.getElementById('id_video_status');
+        if (el) el.style.display = 'none';
+    }, 3000);
+}
+
+/**
+ * 停止视频播放（恢复为静态纹理）
+ */
+function stopVideoPlayback() {
+    mIsVideoPlaying = false;
+
+    if (mVideoElement) {
+        mVideoElement.pause();
+        mVideoElement.src = '';
+        mVideoElement.load();
+        mVideoElement = null;
+    }
+
+    if (mVideoTexture) {
+        mGl.deleteTexture(mVideoTexture);
+        mVideoTexture = null;
+    }
+}
+
+/**
+ * 放弃视频结果
+ */
+function discardVideoResult() {
+    document.getElementById('id_video_result').classList.remove('is-visible');
+
+    var player = document.getElementById('id_video_player');
+    player.pause();
+    player.src = '';
+
+    if (mVideoPollingTimer) {
+        clearTimeout(mVideoPollingTimer);
+        mVideoPollingTimer = null;
+    }
+
+    setVideoButtonLoading(false);
 }

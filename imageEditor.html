@@ -266,6 +266,27 @@
     .ai-status.is-success { background: #e8fae8; border-color: #b7ebc0; color: #27ae60; }
     .ai-hint { font-size: 12px; color: #86909c; line-height: 1.5; }
 
+    /* ── Progress Bar ── */
+    .progress-bar { display: none; margin-top: 12px; }
+    .progress-bar__track { width: 100%; height: 6px; background: #eef0f3; border-radius: 3px; overflow: hidden; }
+    .progress-bar__fill { height: 100%; background: #1e80ff; border-radius: 3px; transition: width .4s ease; width: 0%; }
+    .progress-bar__text { font-size: 12px; color: #86909c; margin-top: 4px; text-align: center; }
+    .progress-bar.is-visible { display: block; }
+
+    /* ── Video Result Player ── */
+    .video-result { display: none; margin-top: 18px; padding: 16px; background: #fafbfc; border: 1px solid #e4e7ed; border-radius: 8px; }
+    .video-result.is-visible { display: block; }
+    .video-result__header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+    .video-result__header-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .video-result__header-title::before { content: ''; display: inline-block; width: 3px; height: 14px; background: #1e80ff; border-radius: 2px; }
+    .video-result__header-actions { display: flex; align-items: center; gap: 8px; }
+    .video-result__player { width: 100%; border-radius: 6px; background: #000; }
+    .video-result__info { display: flex; justify-content: space-between; padding: 5px 10px; font-size: 11px; color: #86909c; border-top: 1px solid #e4e7ed; background: #f7f8fa; border-radius: 0 0 6px 6px; }
+
+    /* ── Video Duration/Resolution selector row ── */
+    .video-param-row { display: flex; align-items: center; gap: 16px; }
+    .video-param-row > div { flex: 1; }
+
     .ai-result { display: none; margin-top: 18px; padding: 16px; background: #fafbfc; border: 1px solid #e4e7ed; border-radius: 8px; }
     .ai-result.is-visible { display: block; }
     .ai-result__header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
@@ -322,6 +343,19 @@
       </div>
     </div>
 
+    <!-- ═══ API Key（共享） ═══ -->
+    <div class="card ai-card" style="margin-top:10px;">
+      <div class="card__body" style="padding:12px 20px;">
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+          <label class="ai-field__label" style="margin:0; white-space:nowrap;">🔑 Agnes API Key</label>
+          <div class="ai-input-group" style="flex:1; min-width:200px;">
+            <input type="password" id="id_api_key" class="ai-input" placeholder="输入你的 Agnes API Key，图片编辑和视频生成共用" />
+            <a class="ai-link" href="https://agnes-ai.com" target="_blank">获取密钥 →</a>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- ═══ AI 图片编辑 ═══ -->
     <div class="card ai-card">
       <div class="card__header">
@@ -329,14 +363,6 @@
         <span style="font-size:11px; font-weight:500; padding:2px 10px; border-radius:10px; background:#e8f4ff; color:#1e80ff;">Agnes Image 2.1 Flash</span>
       </div>
       <div class="card__body">
-        <!-- API Key -->
-        <div class="ai-field">
-          <label class="ai-field__label">API Key</label>
-          <div class="ai-input-group">
-            <input type="password" id="id_api_key" class="ai-input" placeholder="输入你的 Agnes API Key" />
-            <a class="ai-link" href="https://agnes-ai.com" target="_blank">获取密钥 →</a>
-          </div>
-        </div>
         <!-- 模式 + 尺寸 -->
         <div class="ai-field">
           <div style="display:flex; align-items:center; gap:24px;">
@@ -401,6 +427,99 @@
                 <span>新生成</span>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ AI 视频生成 ═══ -->
+    <div class="card ai-card">
+      <div class="card__header">
+        <span class="card__title">🎬 AI 视频生成</span>
+        <span class="ai-badge">Agnes Video V2.0</span>
+      </div>
+      <div class="card__body">
+        <!-- 模式 -->
+        <div class="ai-field">
+          <label class="ai-field__label">模式</label>
+          <div style="display:flex; align-items:center; gap:24px;">
+            <div style="flex:1;">
+              <select id="id_video_mode" class="ai-select" onchange="onVideoModeChange()">
+                <option value="img2vid">🖼 图生视频（使用当前画布）</option>
+                <option value="txt2vid">✨ 文生视频</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <!-- 图片 URL（图生视频模式使用） -->
+        <div id="id_video_image_url_row" class="ai-field">
+          <label class="ai-field__label">图片 URL <span style="font-weight:400;color:#86909c;">（留空则自动使用当前画布）</span></label>
+          <div class="ai-input-group">
+            <input type="url" id="id_video_image_url" class="ai-input" placeholder="https://example.com/image.png" />
+            <button class="ai-btn ai-btn--sm" style="white-space:nowrap;" onclick="captureAndFillImageUrl()" type="button">📷 使用当前画布</button>
+          </div>
+          <div style="font-size:11px;color:#86909c;margin-top:4px;">提示：视频 API 需要公开可访问的图片 URL。点击「使用当前画布」将自动上传到图床。</div>
+        </div>
+        <!-- 视频参数 -->
+        <div class="ai-field">
+          <div class="video-param-row">
+            <div>
+              <label class="ai-field__label">时长</label>
+              <select id="id_video_duration" class="ai-select">
+                <option value="81">约 3 秒</option>
+                <option value="121" selected>约 5 秒</option>
+                <option value="241">约 10 秒</option>
+                <option value="441">约 18 秒</option>
+              </select>
+            </div>
+            <div>
+              <label class="ai-field__label">分辨率</label>
+              <select id="id_video_resolution" class="ai-select">
+                <option value="auto">自动（跟随输入）</option>
+                <option value="480p">480p (854×480)</option>
+                <option value="720p">720p (1280×720)</option>
+                <option value="1080p">1080p (1920×1080)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <!-- 提示词 -->
+        <div class="ai-field">
+          <label class="ai-field__label">提示词</label>
+          <textarea id="id_video_prompt" class="ai-textarea" placeholder="描述视频内容，例如：人物缓慢地转头看向镜头，背景灯光柔和闪烁，自然的面部表情"></textarea>
+        </div>
+        <!-- 操作 -->
+        <div class="ai-actions">
+          <button id="id_video_submit_btn" class="ai-btn ai-btn--primary" onclick="generateVideo()">
+            <span class="ai-btn__spinner"></span>
+            <span class="ai-btn__icon">🎬</span>
+            <span class="ai-btn__text">生成视频</span>
+          </button>
+          <span class="ai-hint">视频生成约 30 秒 - 2 分钟完成</span>
+        </div>
+        <!-- 状态 -->
+        <div id="id_video_status" class="ai-status"></div>
+        <!-- 进度条 -->
+        <div id="id_video_progress" class="progress-bar">
+          <div class="progress-bar__track">
+            <div id="id_video_progress_fill" class="progress-bar__fill"></div>
+          </div>
+          <div id="id_video_progress_text" class="progress-bar__text">排队中...</div>
+        </div>
+        <!-- 视频结果 -->
+        <div id="id_video_result" class="video-result">
+          <div class="video-result__header">
+            <span class="video-result__header-title">🎬 生成结果</span>
+            <div class="video-result__header-actions">
+              <button class="ai-btn ai-btn--primary ai-btn--sm" onclick="downloadVideoResult()">⬇ 下载视频</button>
+              <button class="ai-btn ai-btn--primary ai-btn--sm" onclick="applyVideoToCanvas()">✓ 应用到画布</button>
+              <button class="ai-btn ai-btn--danger ai-btn--sm" onclick="discardVideoResult()">✗ 放弃</button>
+            </div>
+          </div>
+          <video id="id_video_player" class="video-result__player" controls autoplay muted playsinline></video>
+          <div class="video-result__info">
+            <span id="id_video_info">加载中...</span>
+            <span>AI 生成</span>
           </div>
         </div>
       </div>
