@@ -11,7 +11,10 @@ const DEFAULT_EMISSIVE_FACTOR = vec3.fromValues(0.0, 0.0, 0.0);
 const DEFAULT_BASECOLOR_FACTOR = vec4.fromValues(1.0, 1.0, 1.0, 1.0);
 const DEFAULT_SCALE_DIFF_BASE_MR = vec4.fromValues(0.0, 0.0, 0.0, 0.0);
 const DEFAULT_SCALE_FGD_SPEC = vec4.fromValues(0.0, 0.0, 0.0, 1.0);
-const DEFAULT_SCALE_IBL_AMBIENT = vec4.fromValues(1.0, 1.0, 0.0, 0.0);
+// IBL 环境光增益：x=漫反射(irradiance) y=高光(reflection) z/w=调试通道。
+// 天空盒是 LDR 图（平均亮度仅 ~0.44 sRGB / ~0.16 线性），能量远低于真实 HDR 环境，
+// 直接用会让高金属度(metallic=0.8)模型发死黑，故给 diffuse/specular 各乘 >1 的增益补偿。
+const DEFAULT_SCALE_IBL_AMBIENT = vec4.fromValues(2.2, 2.6, 0.0, 0.0);
 const LENS_FLARE_SPACING = 0.16;
 // proj
 const HALF_FOV = 25 * DEGREE_TO_RADIUS;
@@ -3535,14 +3538,17 @@ function drawObject(gl, pbrLightingProgram, shadowProgram, buffers,
             gl.activeTexture(gl.TEXTURE3);
             gl.bindTexture(gl.TEXTURE_2D, metalnessTexture);
             gl.uniform1i(pbrLightingProgram.uniformLocations.uMetallicSamplerHandle, 3);
-            gl.uniform1f(pbrLightingProgram.uniformLocations.uMetallicValuesHandle, 0.8);
+            // 用贴图原值（乘 1.0 不额外衰减）。之前乘 0.8 会与贴图值双重衰减。
+            gl.uniform1f(pbrLightingProgram.uniformLocations.uMetallicValuesHandle, 1.0);
         }
 
         if (null != roughnessTexture) {
             gl.activeTexture(gl.TEXTURE4);
             gl.bindTexture(gl.TEXTURE_2D, roughnessTexture);
             gl.uniform1i(pbrLightingProgram.uniformLocations.uRoughnessSamplerHandle, 4);
-            gl.uniform1f(pbrLightingProgram.uniformLocations.uRoughnessValuesHandle, 0.2);
+            // 用贴图原值（乘 1.0）。之前乘 0.2 会把粗糙度压到 ~0.04，反射过于锐利、
+            // 看不出金属漆面的层次；保留贴图本来的 ~0.2 更符合战机蒙皮质感。
+            gl.uniform1f(pbrLightingProgram.uniformLocations.uRoughnessValuesHandle, 1.0);
         }
 
         if (null != emissiveTexture) {
@@ -3558,10 +3564,13 @@ function drawObject(gl, pbrLightingProgram, shadowProgram, buffers,
             gl.uniform1i(pbrLightingProgram.uniformLocations.uBrdfLUTHandle, 6);
         }
 
-        if (null != diffuseEnvTexture) {
+        // 绑定天空盒 cubemap 作为环境反射源（IBL）。复用 App.SkyBox 已加载的 cubemap，
+        // 高光沿反射向量、漫反射沿法线采样它，模型就能映出天空盒背景。
+        var envCubeTexture = (typeof App !== 'undefined' && App.SkyBox) ? App.SkyBox.getTexture() : null;
+        if (null != envCubeTexture) {
             gl.activeTexture(gl.TEXTURE7);
-            gl.bindTexture(gl.TEXTURE_2D, diffuseEnvTexture);
-            gl.uniform1i(pbrLightingProgram.uniformLocations.uDiffuseEnvHandle, 7);
+            gl.bindTexture(gl.TEXTURE_CUBE_MAP, envCubeTexture);
+            gl.uniform1i(pbrLightingProgram.uniformLocations.uSpecularEnvHandle, 7);
         }
 
         // Set the shader uniforms
@@ -3582,7 +3591,11 @@ function drawObject(gl, pbrLightingProgram, shadowProgram, buffers,
         gl.uniform4fv(pbrLightingProgram.uniformLocations.uScaleDiffBaseMRHandle, DEFAULT_SCALE_DIFF_BASE_MR);
         gl.uniform4fv(pbrLightingProgram.uniformLocations.uScaleFGDSpecHandle, DEFAULT_SCALE_FGD_SPEC);
         gl.uniform4fv(pbrLightingProgram.uniformLocations.uScaleIBLAmbientHandle, DEFAULT_SCALE_IBL_AMBIENT);
-        gl.uniform3fv(pbrLightingProgram.uniformLocations.uCameraHandle, vec3.fromValues(0.0, 0.0, -5.0));
+        // 相机世界坐标：从视图逆矩阵的平移列取出（与 App.EnvMap 一致），
+        // 供菲涅尔、视线向量、反射向量计算使用。之前硬编码 (0,0,-5) 导致反射/高光方向错误。
+        var viForCamera = isGodView ? mGodVIMatrix : mVIMatrix;
+        gl.uniform3fv(pbrLightingProgram.uniformLocations.uCameraHandle,
+            vec3.fromValues(viForCamera[12], viForCamera[13], viForCamera[14]));
     }
 
     const drawOffset = 0;

@@ -19,9 +19,10 @@ uniform vec3 uLightDirection;
 uniform vec3 uLightColor;
 
 #ifdef USE_IBL
-// uniform samplerCube uDiffuseEnvSampler;
-// uniform samplerCube uSpecularEnvSampler;
-uniform sampler2D uDiffuseEnvSampler;
+// 高光/漫反射都直接采样天空盒 cubemap：
+//   - 高光：沿反射向量按粗糙度选 mip（textureCubeLodEXT），光滑→清晰倒影，粗糙→模糊。
+//   - 漫反射：沿法线采样接近最高 mip 的 cubemap，近似辐照度（irradiance）。
+uniform samplerCube uSpecularEnvSampler;
 uniform sampler2D uBrdfLUT;
 #endif
 
@@ -150,17 +151,21 @@ vec3 getNormal()
 #ifdef USE_IBL
 vec3 getIBLContribution(PBRInfo pbrInputs, vec3 n, vec3 reflection)
 {
-    float mipCount = 9.0; // resolution of 512x512
-    float lod = (pbrInputs.perceptualRoughness * mipCount);
-    // retrieve a scale and bias to F0. See [1], Figure 3. 迪士尼原则的BRDF
-    vec3 brdf = SRGBtoLINEAR(texture2D(uBrdfLUT, vec2(pbrInputs.NdotV, 1.0 - pbrInputs.perceptualRoughness))).rgb;
-    vec3 diffuseLight = SRGBtoLINEAR(texture2D(uDiffuseEnvSampler, n.xy)).rgb;
+    float mipCount = 9.0; // 1024x1024 cubemap 的 mip 级数（log2(1024)=10，留一级余量）
 
+    // 高光 LOD：粗糙度越大，采样越高（越模糊）的 mip。
+    float lod = pbrInputs.perceptualRoughness * mipCount;
+
+    // split-sum 近似的环境 BRDF：F0 的缩放与偏移。
+    vec3 brdf = SRGBtoLINEAR(texture2D(uBrdfLUT, vec2(pbrInputs.NdotV, 1.0 - pbrInputs.perceptualRoughness))).rgb;
+
+    // 漫反射辐照度：沿法线采样接近最高 mip 的 cubemap，近似半球积分后的环境光。
 #ifdef USE_TEX_LOD
+    vec3 diffuseLight = SRGBtoLINEAR(textureCubeLodEXT(uSpecularEnvSampler, n, mipCount)).rgb;
     vec3 specularLight = SRGBtoLINEAR(textureCubeLodEXT(uSpecularEnvSampler, reflection, lod)).rgb;
 #else
-    // vec3 specularLight = SRGBtoLINEAR(textureCube(uSpecularEnvSampler, reflection)).rgb;
-    vec3 specularLight = SRGBtoLINEAR(texture2D(uBaseColorSampler, vUV)).rgb;
+    vec3 diffuseLight = SRGBtoLINEAR(textureCube(uSpecularEnvSampler, n)).rgb;
+    vec3 specularLight = SRGBtoLINEAR(textureCube(uSpecularEnvSampler, reflection)).rgb;
 #endif
 
     vec3 diffuse = diffuseLight * pbrInputs.diffuseColor;

@@ -1,7 +1,9 @@
 var App = App || {};
 
 App.PBR = (function () {
-    var _defines = { HAS_UV: 1, USE_IBL: 1 };
+    // USE_IBL: 开启基于图像的环境光照；USE_TEX_LOD: 用 textureCubeLodEXT 按粗糙度选 mip
+    // 做模糊反射；MANUAL_SRGB: 贴图/环境采样先转到线性空间再做光照（末尾再 gamma 回 sRGB）。
+    var _defines = { HAS_UV: 1, USE_IBL: 1, USE_TEX_LOD: 1, MANUAL_SRGB: 1 };
     var _program = null;
 
     function _buildProgram(gl, vertSource, fragSource) {
