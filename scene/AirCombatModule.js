@@ -178,20 +178,40 @@ App.AirCombat = (function () {
         mat4.copy(mVIMatrix, mViewMatrix);
         mat4.invert(mVIMatrix, mVIMatrix);
 
-        // 上帝视角相机：稳定的第三人称跟拍。机位在飞机正后方+上方，看向飞机；
-        // 用【世界上方】做相机 up（而非随飞机滚转的机体 up），这样地平线稳定、
-        // 飞机的机头朝向(飞行方向)在画面里清晰可辨——即"看向相机指向(飞行方向)"。
-        // fwdFlat：飞机前向在水平面的投影（去掉俯仰/滚转分量），保证跟拍方向=飞行方向。
+        // 上帝视角相机：固定【侧视角】跟拍（像教学视频那样）。相机站在飞机侧面，
+        // 飞机在画面里朝【右】飞，机身侧面朝向我们；主相机视锥体拖在飞机身后（画面左侧）。
+        // 做法：飞行方向水平投影为 fwdFlat，若把相机放在垂直于飞行方向的 sideDir 上，
+        // 则飞行方向恰好映射到屏幕 +X(右)。sideDir = (-dz,0,dx) 是 fwdFlat 逆时针转 90°。
         var fwdFlat = vec3.fromValues(fwd[0], 0, fwd[2]);
         if (vec3.length(fwdFlat) < 1e-4) vec3.set(fwdFlat, 0, 0, -1); // 垂直飞行时兜底
         vec3.normalize(fwdFlat, fwdFlat);
         var worldUp = vec3.fromValues(0, 1, 0);
+        var sideDir = vec3.fromValues(-fwdFlat[2], 0, fwdFlat[0]); // 垂直于飞行方向的侧向
         var godEye = vec3.create();
-        vec3.scaleAndAdd(godEye, _pos, fwdFlat, -GOD_BACK);   // 飞行方向的正后方
-        godEye[1] += GOD_UP;                                  // 抬高
+        vec3.scaleAndAdd(godEye, _pos, sideDir, GOD_BACK);   // 飞机侧面
+        godEye[1] += GOD_UP;                                 // 略微抬高，俯视一点
         mat4.lookAt(mGodViewMatrix, godEye, _pos, worldUp);
         mat4.copy(mGodVIMatrix, mGodViewMatrix);
         mat4.invert(mGodVIMatrix, mGodVIMatrix);
+
+        // ── 同步右窗口的教学叠加图标到本帧追尾相机体系 ──
+        // 右窗口的飞机/地形已用上帝相机(mGodView/mGodProjection)绘制，但世界坐标轴、光源
+        // 图标(用 mGodViewProjectMatrix)、主相机视锥体(用 mViewFrustumMvpMatrix)默认仍绑在
+        // 矩阵教学用的旧上帝相机上，两套相机不一致 → 飞机相对坐标框/视锥看着方向错乱。
+        // 这里把它们重算到当前追尾相机，图标就落在正确世界框里，视锥体从飞机机舱沿飞行方向张开。
+        var godVP = mat4.create();
+        mat4.multiply(godVP, mGodProjectionMatrix, mGodViewMatrix);
+        // 世界坐标轴 + 光源图标：直接用追尾上帝相机的 VP
+        mat4.copy(mGodViewProjectMatrix, godVP);
+        // 主相机(机舱追尾视角)视锥体：视锥/相机UP 顶点构建于"默认主相机世界位姿"
+        //（apex 在 (0,0,5) 看向原点、+Y 朝上），故其 model = inv(主相机视图) · V0，
+        // 即把构建空间的默认相机搬到当前主相机位姿，再用上帝相机 VP 观察。
+        var V0 = mat4.create();
+        mat4.lookAt(V0, vec3.fromValues(0, 0, 5), vec3.fromValues(0, 0, 0), vec3.fromValues(0, 1, 0));
+        var frustumModel = mat4.create();
+        mat4.invert(frustumModel, mViewMatrix);
+        mat4.multiply(frustumModel, frustumModel, V0);
+        mat4.multiply(mViewFrustumMvpMatrix, godVP, frustumModel);
     }
 
     // 爆炸 billboard 在飞机坠毁位置绘制，由 learnOpenGLES 主循环通过 SpriteSheet.drawAt 完成。
@@ -211,6 +231,20 @@ App.AirCombat = (function () {
             if (App.InfiniteTerrain.setLODShowShapes) App.InfiniteTerrain.setLODShowShapes(false);
             // 加大加载半径，让地形一直铺到远裁剪面(1000)处的地平线，远处不至于"空"
             if (App.InfiniteTerrain.setLODRadius) App.InfiniteTerrain.setLODRadius(6);
+            // 天空改用渐变纯色（不带云）：带云 cubemap 在俯冲/大俯仰时会露出贴在下半球的云，
+            // 渐变天空按视线仰角取色，低头永远是干净天空/地平线色。其它 demo 不受影响。
+            var horizon = [0.62, 0.72, 0.82];
+            if (App.SkyBox && App.SkyBox.setGradientMode) {
+                App.SkyBox.setGradientMode(true, [0.20, 0.42, 0.82], horizon);
+                horizon = App.SkyBox.getHorizonColor();
+            }
+            // 开启距离雾：远处地形随距离淡入【天空地平线色】，天地无缝衔接（俯仰时不再"脱离"）。
+            // far(850) < 远裁剪面(1000)，地形在被裁掉前先融入天空。
+            if (App.InfiniteTerrain.setFog) {
+                App.InfiniteTerrain.setFogColor(horizon);
+                App.InfiniteTerrain.setFogRange(250.0, 850.0);
+                App.InfiniteTerrain.setFog(true, _pos);
+            }
             App.InfiniteTerrain.initLOD(gl);
             App.InfiniteTerrain.updateLOD(gl, _pos[0], _pos[2]);
         },
@@ -220,6 +254,8 @@ App.AirCombat = (function () {
             _update(gl, dt);
             _syncPlaneToGlobals();
             _updateCameras();
+            // 雾以飞机(≈主相机)位置为中心，随飞行移动，远处地形持续融入天空
+            if (App.InfiniteTerrain.setFog) App.InfiniteTerrain.setFog(true, _pos);
         },
         // 键盘：返回 true 表示本键被空战 demo 消费（拦截全局 WASD 平移）
         onKey: function (k, down) {
@@ -234,6 +270,11 @@ App.AirCombat = (function () {
         isPlaneVisible: function () { return _alive; },   // 坠毁时藏飞机露爆炸
         isAlive: function () { return _alive; },
         getCrashPos: function () { return _pos; },        // 爆炸 billboard 世界中心
-        leave: function () { _started = false; _keys = {}; _boost = false; _hideCrashTip(); },
+        leave: function () {
+            _started = false; _keys = {}; _boost = false; _hideCrashTip();
+            // 关闭距离雾和渐变天空，恢复其它 demo 的带云 cubemap 天空盒
+            if (App.InfiniteTerrain.setFog) App.InfiniteTerrain.setFog(false, null);
+            if (App.SkyBox && App.SkyBox.setGradientMode) App.SkyBox.setGradientMode(false);
+        },
     };
 })();

@@ -761,6 +761,13 @@ App.InfiniteTerrain = (function () {
     var _lodTriCount = 0;
     var _lodCamX = 0, _lodCamZ = 0;  // 相机在"未缩放地形坐标"的位置
 
+    // ── 距离雾（仅空战 demo 开启，让远处地形融入天空、消除天地硬边）──
+    var _fogEnabled = false;
+    var _fogColor = [0.62, 0.72, 0.82];   // 天空盒地平线色调（淡蓝灰）
+    var _fogCamPos = [0, 0, 0];           // 相机世界坐标（渲染空间）
+    var _fogNear = 250.0;                 // 此距离内无雾
+    var _fogFar = 850.0;                  // 此距离外全为雾色
+
     // 三种几何体的 4 档 LOD 网格（预建，所有实例共享）
     var _shapeLODs = null;       // { sphere:[lod0..3], cylinder:[...], cone:[...] }
 
@@ -783,10 +790,12 @@ App.InfiniteTerrain = (function () {
             uniform mat4 uModel;
             varying vec3 vNormal;
             varying vec3 vColor;
+            varying vec3 vWorldPos;
             void main() {
                 gl_Position = uMVP * aPosition;
                 vNormal = mat3(uModel) * aNormal;
                 vColor = aColor;
+                vWorldPos = (uModel * aPosition).xyz;
             }
         `;
         var fs = `
@@ -795,19 +804,39 @@ App.InfiniteTerrain = (function () {
             uniform vec3 uLevelColor;   // 当前 LOD 等级染色
             uniform float uUseLevelColor;
             uniform float uFlat;        // 1=线框纯色(忽略光照)
+            uniform float uFogEnabled;  // 1=启用距离雾（仅空战 demo 开启）
+            uniform vec3 uFogColor;     // 雾色（取天空盒地平线色调）
+            uniform vec3 uCameraPos;    // 相机世界坐标（算到相机的距离）
+            uniform float uFogNear;     // 雾起始距离（此内无雾）
+            uniform float uFogFar;      // 雾满距离（此外全为雾色，融入天空）
             varying vec3 vNormal;
             varying vec3 vColor;
+            varying vec3 vWorldPos;
             void main() {
                 vec3 base = mix(vColor, uLevelColor, uUseLevelColor);
-                if (uFlat > 0.5) { gl_FragColor = vec4(base, 1.0); return; }
-                vec3 N = normalize(vNormal);
-                float diff = max(dot(N, normalize(uLightDir)), 0.0);
-                float light = 0.4 + 0.6 * diff;
-                gl_FragColor = vec4(base * light, 1.0);
+                vec3 rgb;
+                if (uFlat > 0.5) {
+                    rgb = base;
+                } else {
+                    vec3 N = normalize(vNormal);
+                    float diff = max(dot(N, normalize(uLightDir)), 0.0);
+                    float light = 0.4 + 0.6 * diff;
+                    rgb = base * light;
+                }
+                if (uFogEnabled > 0.5) {
+                    // 用水平距离做雾：飞行时高度变化不该让脚下地形突然起雾，
+                    // 只按 XZ 平面距离渐隐远处地形，天地交界处自然过渡到雾色。
+                    vec2 d = vWorldPos.xz - uCameraPos.xz;
+                    float dist = length(d);
+                    float f = clamp((dist - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
+                    rgb = mix(rgb, uFogColor, f);
+                }
+                gl_FragColor = vec4(rgb, 1.0);
             }
         `;
         return _linkProgram(gl, vs, fs, ['aPosition', 'aNormal', 'aColor'],
-            ['uMVP', 'uModel', 'uLightDir', 'uLevelColor', 'uUseLevelColor', 'uFlat']);
+            ['uMVP', 'uModel', 'uLightDir', 'uLevelColor', 'uUseLevelColor', 'uFlat',
+             'uFogEnabled', 'uFogColor', 'uCameraPos', 'uFogNear', 'uFogFar']);
     }
 
     // 构建一个可索引几何 buffer（positions/normals/colors 同长，三角索引 + 线框索引）
@@ -1043,6 +1072,12 @@ App.InfiniteTerrain = (function () {
         var p = _lodProgram;
         gl.useProgram(p.program);
         gl.uniform3fv(p.uniforms.uLightDir, L);
+        // 距离雾（整帧一致的常量：开关、雾色、相机位置、近/远距离）
+        gl.uniform1f(p.uniforms.uFogEnabled, _fogEnabled ? 1.0 : 0.0);
+        gl.uniform3fv(p.uniforms.uFogColor, _fogColor);
+        gl.uniform3fv(p.uniforms.uCameraPos, _fogCamPos);
+        gl.uniform1f(p.uniforms.uFogNear, _fogNear);
+        gl.uniform1f(p.uniforms.uFogFar, _fogFar);
 
         for (var key in _lodChunks) {
             if (!_lodChunks.hasOwnProperty(key)) continue;
@@ -1140,6 +1175,14 @@ App.InfiniteTerrain = (function () {
         setLODColorByLevel: function (v) { _lodColorByLevel = v; },
         setLODShowShapes: function (v) { _lodShowShapes = v; },
         setLODRadius: function (r) { _lodRadius = r; },
+        // 距离雾：开关 + 相机世界坐标（渲染空间）。空战 demo 每帧更新相机位置，
+        // 让远处地形随距离淡入天空色；其它 LOD 教学 demo 默认关闭，不受影响。
+        setFog: function (enabled, camWorldPos) {
+            _fogEnabled = !!enabled;
+            if (camWorldPos) { _fogCamPos[0] = camWorldPos[0]; _fogCamPos[1] = camWorldPos[1]; _fogCamPos[2] = camWorldPos[2]; }
+        },
+        setFogColor: function (rgb) { if (rgb) { _fogColor[0] = rgb[0]; _fogColor[1] = rgb[1]; _fogColor[2] = rgb[2]; } },
+        setFogRange: function (near, far) { _fogNear = near; _fogFar = far; },
         getLODTriCount: function () { return _lodTriCount; },
         getLODChunkCount: function () { var n = 0; for (var k in _lodChunks) if (_lodChunks.hasOwnProperty(k)) n++; return n; },
         // 大石头碰撞圆（供场景管理 Demo）

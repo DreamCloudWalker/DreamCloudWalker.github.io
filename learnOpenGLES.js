@@ -2935,6 +2935,17 @@ function resumeMVPMatrix(isIncline) {
     mCameraPanX = 0.0;
     mCameraPanY = 0.0;
     mCameraPanZ = 0.0;
+    // 模型变换复位。空战 demo 每帧把飞机的世界位姿写进 mTranslate*/mScale*/mRotAxis/mRotAngle
+    // （见 AirCombatModule._syncPlaneToGlobals），切走时若不清零，下一个 demo 的模型会被
+    // 留在飞机最后的飞行坐标(飞出屏幕→左窗口"空")且放大 3 倍。这里统一归位到默认单位变换。
+    mTranslateX = 0.0;
+    mTranslateY = 0.0;
+    mTranslateZ = 0.0;
+    mScaleX = 1.0;
+    mScaleY = 1.0;
+    mScaleZ = 1.0;
+    mRotAxis = vec3.fromValues(1.0, 0.0, 0.0);
+    mRotAngle = 0.0;
     // projection
     mHalfFov = HALF_FOV;
     mNear = FRUSTOM_NEAR;
@@ -2943,6 +2954,13 @@ function resumeMVPMatrix(isIncline) {
     // 重建投影矩阵，确保某些 demo 临时改过的远裁剪面(如空战 far=1000)被复位
     mat4.perspective(mProjectionMatrix, 2 * mHalfFov, mAspect, mNear, mFar);
     mat4.perspective(mGodProjectionMatrix, HALF_FOV, mAspect, GOD_FRUSTOM_NEAR, GOD_FRUSTOM_FAR);
+    // 重建默认上帝视角相机。空战 demo 每帧用追尾相机覆盖 mGodViewMatrix/mGodVIMatrix，
+    // 切走时若不复位，右窗口会卡在追尾相机上（方向不对、视锥体丢失），需刷新才恢复。
+    // 这里重建为默认的 (12,12,12)→原点 俯视相机，与 onGLResize 初始化保持一致。
+    mat4.lookAt(mGodViewMatrix, vec3.fromValues(12.0, 12.0, 12.0), vec3.fromValues(0.0, 0.0, 0.0), vec3.fromValues(0.0, 1.0, 0.0));
+    mat4.copy(mGodVIMatrix, mGodViewMatrix);
+    mat4.invert(mGodVIMatrix, mGodVIMatrix);
+    mat4.multiply(mGodViewProjectMatrix, mGodProjectionMatrix, mGodViewMatrix);
     mCobraZOffset = 0.0;
     mCobraYOffset = 0.0;
     updateViewMatrixByMouse(true);

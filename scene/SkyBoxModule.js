@@ -5,6 +5,13 @@ App.SkyBox = (function () {
     var _buffer = null;
     var _texture = null;
 
+    // 渐变纯色天空（空战 demo 专用）：不带云，低头永远是干净天空色，
+    // 避免带云 cubemap 在俯冲/大俯仰时露出贴在下半球的云。
+    var _gradientProgram = null;
+    var _gradientMode = false;
+    var _zenithColor = [0.20, 0.42, 0.82];   // 天顶深蓝
+    var _horizonColor = [0.62, 0.72, 0.82];  // 地平线淡蓝灰（与地形距离雾同色）
+
     // 立方体边界线（CubeMap 6 个面的接缝）相关
     var _edgeProgram = null;
     var _edgeBuffer = null;
@@ -79,6 +86,91 @@ App.SkyBox = (function () {
                 uViewDirectionProjectionInverse: gl.getUniformLocation(shaderProgram, 'uViewDirectionProjectionInverse'),
             },
         };
+    }
+
+    // 渐变天空 shader：复用全屏 quad + 逆(投影·旋转)反算每像素视线世界方向，
+    // 按视线的仰角(dir.y)在地平线色↔天顶色之间插值。低头(dir.y<0)也平滑取地平线色，
+    // 不会出现"地平线下冒出的云"。
+    function _initGradientShader(gl) {
+        const vsSource = `
+            attribute vec4 aPosition;
+            varying vec4 vTexCoord;
+            void main() {
+                vTexCoord = aPosition;
+                gl_Position = aPosition;
+                gl_Position.z = 1.0;
+            }
+        `;
+        const fsSource = `
+            precision highp float;
+            varying vec4 vTexCoord;
+            uniform mat4 uViewDirectionProjectionInverse;
+            uniform vec3 uZenith;
+            uniform vec3 uHorizon;
+            void main() {
+                vec4 t = uViewDirectionProjectionInverse * vTexCoord;
+                vec3 dir = normalize(t.xyz / t.w);
+                // 仰角权重：dir.y∈[-1,1] → 用 |dir.y| 的平滑过渡，天顶(±1)取 uZenith，
+                // 地平线(0)取 uHorizon。低头看下方也归到地平线色，保证干净无云。
+                float h = pow(clamp(abs(dir.y), 0.0, 1.0), 0.55);
+                vec3 col = mix(uHorizon, uZenith, h);
+                gl_FragColor = vec4(col, 1.0);
+            }
+        `;
+        const vertexShader = loadShader(gl, gl.VERTEX_SHADER, vsSource);
+        const fragmentShader = loadShader(gl, gl.FRAGMENT_SHADER, fsSource);
+        const shaderProgram = gl.createProgram();
+        gl.attachShader(shaderProgram, vertexShader);
+        gl.attachShader(shaderProgram, fragmentShader);
+        gl.linkProgram(shaderProgram);
+        if (!gl.getProgramParameter(shaderProgram, gl.LINK_STATUS)) {
+            alert('Unable to initialize the sky gradient shader: ' + gl.getProgramInfoLog(shaderProgram));
+            return null;
+        }
+        return {
+            program: shaderProgram,
+            attribLocations: {
+                vertexPosition: gl.getAttribLocation(shaderProgram, 'aPosition'),
+            },
+            uniformLocations: {
+                uViewDirectionProjectionInverse: gl.getUniformLocation(shaderProgram, 'uViewDirectionProjectionInverse'),
+                uZenith: gl.getUniformLocation(shaderProgram, 'uZenith'),
+                uHorizon: gl.getUniformLocation(shaderProgram, 'uHorizon'),
+            },
+        };
+    }
+
+    // 用与 _draw 相同的逆矩阵链，画渐变天空到全屏 quad。
+    function _drawGradient(gl, programInfo, buffers, isGodView) {
+        if (null == programInfo || !buffers) return;
+        gl.useProgram(programInfo.program);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffers.position);
+        gl.vertexAttribPointer(programInfo.attribLocations.vertexPosition, 2, gl.FLOAT, false, 0, 0);
+        gl.enableVertexAttribArray(programInfo.attribLocations.vertexPosition);
+
+        var viewInverseMatrix = mat4.create();
+        var projMatrix = mat4.create();
+        if (isGodView) {
+            mat4.invert(viewInverseMatrix, mGodViewMatrix);
+            projMatrix = mat4.clone(mGodProjectionMatrix);
+        } else {
+            mat4.invert(viewInverseMatrix, mViewMatrix);
+            projMatrix = mat4.clone(mProjectionMatrix);
+        }
+        viewInverseMatrix[12] = 0;
+        viewInverseMatrix[13] = 0;
+        viewInverseMatrix[14] = 0;
+        var vpMatrix = mat4.create();
+        mat4.multiply(vpMatrix, projMatrix, viewInverseMatrix);
+        var vpInverse = mat4.create();
+        mat4.invert(vpInverse, vpMatrix);
+
+        gl.uniformMatrix4fv(programInfo.uniformLocations.uViewDirectionProjectionInverse, false, vpInverse);
+        gl.uniform3fv(programInfo.uniformLocations.uZenith, _zenithColor);
+        gl.uniform3fv(programInfo.uniformLocations.uHorizon, _horizonColor);
+
+        gl.drawArrays(gl.TRIANGLES, 0, buffers.vertexCount);
+        gl.disableVertexAttribArray(programInfo.attribLocations.vertexPosition);
     }
 
     function _initBuffer(gl) {
@@ -231,6 +323,7 @@ App.SkyBox = (function () {
             _buffer = _initBuffer(gl);
             _edgeProgram = _initEdgeShader(gl);
             _edgeBuffer = _initEdgeBuffer(gl);
+            _gradientProgram = _initGradientShader(gl);
             loadCubeMapTexture(gl, {
                 posX: './texture/SkyBox/posX.png',
                 negX: './texture/SkyBox/negX.png',
@@ -244,12 +337,24 @@ App.SkyBox = (function () {
             });
         },
         draw: function (gl, isGodView) {
+            // 渐变模式（空战 demo）：画不带云的渐变天空，低头不会露出云
+            if (_gradientMode) {
+                _drawGradient(gl, _gradientProgram, _buffer, isGodView);
+                return;
+            }
             _draw(gl, _program, _buffer, _texture, isGodView);
             if (_showEdge) {
                 _drawEdge(gl, _edgeProgram, _edgeBuffer, isGodView);
             }
         },
         setShowEdge: function (v) { _showEdge = v; },
+        // 渐变纯色天空开关（仅空战 demo 开启）。可选传入天顶/地平线色。
+        setGradientMode: function (on, zenith, horizon) {
+            _gradientMode = !!on;
+            if (zenith) { _zenithColor = zenith.slice(); }
+            if (horizon) { _horizonColor = horizon.slice(); }
+        },
+        getHorizonColor: function () { return _horizonColor.slice(); },
         // 暴露 cubemap 纹理，供环境映射 demo（App.EnvMap）复用同一套天空盒
         getTexture: function () { return _texture; },
     };
