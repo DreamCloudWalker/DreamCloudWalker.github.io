@@ -3809,6 +3809,8 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         var vpAir = mat4.create();
         mat4.multiply(vpAir, mProjectionMatrix, mViewMatrix);
         App.InfiniteTerrain.drawLOD(gl, vpAir);
+        // 云层：在地形/飞机之后画（半透明叠加）
+        if (App.Cloud) App.Cloud.draw(gl, false);
         // 坠毁：在飞机位置画爆炸 billboard（正对主相机）
         if (!App.AirCombat.isAlive()) {
             App.SpriteSheet.drawAt(gl, vpAir, mVIMatrix, App.AirCombat.getCrashPos(), 12.0, true);
@@ -3975,6 +3977,8 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         var vpAirGod = mat4.create();
         mat4.multiply(vpAirGod, mGodProjectionMatrix, mGodViewMatrix);
         App.InfiniteTerrain.drawLOD(gl, vpAirGod);
+        // 云层（上帝视角）
+        if (App.Cloud) App.Cloud.draw(gl, true);
         if (!App.AirCombat.isAlive()) {
             App.SpriteSheet.drawAt(gl, vpAirGod, mGodVIMatrix, App.AirCombat.getCrashPos(), 12.0, false);
         }

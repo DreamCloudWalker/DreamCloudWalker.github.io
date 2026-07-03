@@ -247,6 +247,11 @@ App.AirCombat = (function () {
             }
             App.InfiniteTerrain.initLOD(gl);
             App.InfiniteTerrain.updateLOD(gl, _pos[0], _pos[2]);
+            // 开启云层：几百个 cloud.png billboard 铺在飞机上方的云层里，随飞行环绕平铺
+            if (App.Cloud && App.Cloud.setEnabled) {
+                App.Cloud.setEnabled(true);
+                App.Cloud.update(_pos, 0);
+            }
         },
         // 每帧：推进飞行 + 写全局飞机变换 + 覆盖相机矩阵
         update: function (gl, dt) {
@@ -256,6 +261,8 @@ App.AirCombat = (function () {
             _updateCameras();
             // 雾以飞机(≈主相机)位置为中心，随飞行移动，远处地形持续融入天空
             if (App.InfiniteTerrain.setFog) App.InfiniteTerrain.setFog(true, _pos);
+            // 云层跟随飞机 + 推进浮动动画
+            if (App.Cloud && App.Cloud.update) App.Cloud.update(_pos, dt);
         },
         // 键盘：返回 true 表示本键被空战 demo 消费（拦截全局 WASD 平移）
         onKey: function (k, down) {
@@ -272,9 +279,10 @@ App.AirCombat = (function () {
         getCrashPos: function () { return _pos; },        // 爆炸 billboard 世界中心
         leave: function () {
             _started = false; _keys = {}; _boost = false; _hideCrashTip();
-            // 关闭距离雾和渐变天空，恢复其它 demo 的带云 cubemap 天空盒
+            // 关闭距离雾、渐变天空和云层，恢复其它 demo 的带云 cubemap 天空盒
             if (App.InfiniteTerrain.setFog) App.InfiniteTerrain.setFog(false, null);
             if (App.SkyBox && App.SkyBox.setGradientMode) App.SkyBox.setGradientMode(false);
+            if (App.Cloud && App.Cloud.setEnabled) App.Cloud.setEnabled(false);
         },
     };
 })();
