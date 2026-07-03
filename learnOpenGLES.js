@@ -2377,6 +2377,12 @@ function switchDemo(demoId) {
     document.getElementById("id_normal_mapping").style.display = 'none';
     document.getElementById("id_conclusion").style.display = 'none';
 
+    // 统一复位模型/视图/投影矩阵到默认状态，保证每次进入任意 demo 都从「首次进入」的
+    // 初始位姿开始。之前 CobraManeuvre 等 demo 会遗留相机位姿与 mCobra*Offset 偏移，
+    // 切到未调用 resumeMVPMatrix 的 demo(如 ViewMatrix/MvpMatrix)时不归位。
+    // 需要俯视/远裁剪面等特殊参数的 demo 会在下面各自的 case 里再次调用覆盖。
+    resumeMVPMatrix(false);
+
     switch (demoId) {
         case 'Conclusion':
             resumeMVPMatrix(true);
@@ -3417,6 +3423,13 @@ function drawObject(gl, pbrLightingProgram, shadowProgram, buffers,
     mat4.copy(mMITMatrix, mModelMatrix);
     mat4.invert(mMITMatrix, mMITMatrix);
     mat4.transpose(mMITMatrix, mMITMatrix);
+
+    // 用本帧刚构建的 mModelMatrix 实时计算主视口 MVP。原先 mMvpMatrix 是在本函数
+    // 绘制之后（drawScene 末尾）才更新的，导致主（左）视口始终复用上一帧的 MVP。
+    // 连续渲染时看不出这一帧延迟，但切换 Demo 只渲染一帧时，左窗口会停留在切换前
+    // （如钟摆）的姿态，需再点一下触发第二帧才归位。这里提前算好即可消除该延迟。
+    mat4.multiply(mMvpMatrix, mViewMatrix, mModelMatrix);
+    mat4.multiply(mMvpMatrix, mProjectionMatrix, mMvpMatrix);
 
     if (isDrawShadow && null != shadowProgram) {    // draw shadow to texture
         // Tell WebGL how to pull out the positions from the position
