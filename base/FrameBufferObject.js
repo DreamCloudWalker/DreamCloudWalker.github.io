@@ -2,6 +2,8 @@ var FrameBufferObject = function(gl, activeTextureType, width, height) {
     const mFrameBufferId = gl.createFramebuffer(); // generate FBO id
     const mRenderBufferId = gl.createRenderbuffer();
     this.gl = gl;
+    this.width = width;
+    this.height = height;
     gl.activeTexture(activeTextureType);
     const mTextureId = generateTextureID(gl, width, height);
     

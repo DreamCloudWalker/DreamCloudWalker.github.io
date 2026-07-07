@@ -50,6 +50,13 @@ let initCropBox = { x: 0, y: 0, width: 0, height: 0 }; // 裁剪框的初始位�
 let isDraggingCropBox = false; // 是否正在拖动裁剪框
 let cropDragMode = null; // 当前裁剪框拖动模式（'move', 'resize-top', 'resize-bottom', etc.）
 
+// 被裁剪框框选区域在原始纹理 UV 上的范围（v 向上，与顶点 texcoord 一致）。
+// 默认 (0,0,1,1) 表示显示整张图片；裁剪后收缩为子区域，随后子区域会被 fitCenter 到整个 Canvas。
+// 参考 EditCropRotateState.kt 的 textureCropRect —— 这里所有旋转/镜像/缩放/平移都通过 MVP 逆变换自动折算，
+// 因此裁剪与旋转、镜像操作天然关联。
+let mCropUV = { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
+let mCropped = false; // 是否已经执行过裁剪（用于把裁剪按钮切换成“还原”）
+
 function main() {
     const canvas = document.querySelector("#glcanvas");
     // Initialize the GL context
@@ -325,9 +332,27 @@ function createPlaneVertices() {
 }
 
 function generateTexCoord() {
-    var result = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
-    
-    return result;
+    // 顶点顺序: (-1,-1),(1,-1),(-1,1),(1,1) —— 对应纹理 UV 的四角。
+    // 使用 mCropUV 作为当前显示的子区域（默认整张图 0..1）。
+    const u0 = mCropUV.u0, v0 = mCropUV.v0, u1 = mCropUV.u1, v1 = mCropUV.v1;
+    return [u0, v0, u1, v0, u0, v1, u1, v1];
+}
+
+// 根据当前 mCropUV 重新上传纹理坐标缓冲区
+function updateTexCoordBuffer(gl) {
+    mTexCoods = generateTexCoord();
+    gl.bindBuffer(gl.ARRAY_BUFFER, mBuffers.uv);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(mTexCoods), gl.STATIC_DRAW);
+}
+
+// 当前裁剪后的图片像素尺寸（未考虑旋转 90/270 的宽高交换）
+function getCroppedTexSize() {
+    const fullW = mPlaneTextureInfo ? mPlaneTextureInfo.width : 0;
+    const fullH = mPlaneTextureInfo ? mPlaneTextureInfo.height : 0;
+    return {
+        width: (mCropUV.u1 - mCropUV.u0) * fullW,
+        height: (mCropUV.v1 - mCropUV.v0) * fullH
+    };
 }
 
 function onKeyPress(event) {
@@ -356,14 +381,28 @@ function resume() {
 
 function rotate() {
     mRolling = (mRolling + 90.0) % 360.0;
+    refreshCropBoxIfCropping();
 }
 
 function mirrorX() {
     mMirrorX = -1.0 * mMirrorX; // 切换镜像状态
+    refreshCropBoxIfCropping();
 }
 
 function mirrorY() {
     mMirrorY = -1.0 * mMirrorY; // 切换镜像状态
+    refreshCropBoxIfCropping();
+}
+
+// 旋转/镜像后，若处于裁剪模式则把裁剪框重新贴合到 fitCenter 后的显示矩形
+function refreshCropBoxIfCropping() {
+    if (!isCropping) return;
+    mScale = 1.0;
+    mTransX = 0.0;
+    mTransY = 0.0;
+    cropBox = computeFullDisplayCropBox();
+    initCropBox = { ...cropBox };
+    updateCropBoxBuffer(mGl, cropBox);
 }
 
 function save() {
@@ -383,6 +422,7 @@ function loadImage(event) {
             // 创建纹理并加载图片
             const textureInfo = loadTextureByImage(mGl, img);
             mPlaneTextureInfo = textureInfo; // 更新全局纹理信息
+            resetCropStateForNewTexture();
             console.log("Image loaded successfully");
         };
         img.src = e.target.result;
@@ -435,41 +475,42 @@ function calcScaleWithRenderMode(srcWidth, srcHeight, dstWidth, dstHeight, rende
 }
 
 function drawScene(gl, programInfo, buffers, deltaTime) {
-    const orthogonalRotation = (mRolling % 180.0 != 0.0)
-    const texWidth = orthogonalRotation ? mPlaneTextureInfo.height : mPlaneTextureInfo.width;
-    const texHeight = orthogonalRotation ? mPlaneTextureInfo.width : mPlaneTextureInfo.height;
-    if (0 == texWidth || 0 == texHeight) {
+    if (!mPlaneTextureInfo || 0 == mPlaneTextureInfo.width || 0 == mPlaneTextureInfo.height) {
         console.info("drawScene: invalid texture size");
+        return;
+    }
+
+    const orthogonalRotation = (mRolling % 180.0 != 0.0)
+    // 使用“裁剪后”的像素尺寸做 fitCenter：这样裁剪框框选的子区域会被重新 fitCenter 到整个 Canvas。
+    // mCropUV 默认 (0,0,1,1) 时即整张图片，行为与裁剪前一致。
+    const croppedSize = getCroppedTexSize();
+    const rawCropW = croppedSize.width;
+    const rawCropH = croppedSize.height;
+    // 旋转 90/270 时显示宽高交换
+    const texWidth = orthogonalRotation ? rawCropH : rawCropW;
+    const texHeight = orthogonalRotation ? rawCropW : rawCropH;
+    if (0 >= texWidth || 0 >= texHeight) {
+        console.info("drawScene: invalid cropped size");
         return;
     }
 
     var viewportWidth = mViewportWidth;
     var viewportHeight = mViewportHeight;
 
-    var pixLeft = 0;
-    var pixBottom = 0;
-    var pixWidth = texWidth;
-    var pixHeight = texHeight;
+    var pixWidth = ~~texWidth;
+    var pixHeight = ~~texHeight;
 
     if (mDumpOneFrame) {
-        if (null == mDumpFBO) {
-            mDumpFBO = new FrameBufferObject(gl, gl.TEXTURE2, texWidth, texHeight);
+        // 保存时把“裁剪后子区域”按其自身像素尺寸渲染进 FBO，readback 即为框选内容（已 fitCenter 填满）。
+        if (null == mDumpFBO || mDumpFBO.width != pixWidth || mDumpFBO.height != pixHeight) {
+            if (null != mDumpFBO) mDumpFBO.release();
+            mDumpFBO = new FrameBufferObject(gl, gl.TEXTURE2, pixWidth, pixHeight);
         }
         mDumpFBO.bind();
+        gl.viewport(0, 0, pixWidth, pixHeight);
 
-        // 如果有裁剪框，调整视口
-        if (isCropping) {
-            pixLeft = ~~((cropBox.x - initCropBox.x) / 2.0 * texWidth);
-            pixBottom = ~~((cropBox.y - initCropBox.y) / 2.0 * texHeight);
-            pixWidth = ~~(cropBox.width / initCropBox.width * texWidth);
-            pixHeight = ~~(cropBox.height / initCropBox.height * texHeight);
-            gl.viewport(pixLeft, pixBottom, pixWidth, pixHeight);
-        } else {
-            gl.viewport(0, 0, texWidth, texHeight);
-        }
-
-        viewportWidth = texWidth;
-        viewportHeight = texHeight;
+        viewportWidth = pixWidth;
+        viewportHeight = pixHeight;
     }
 
     gl.clearColor(1.0, 1.0, 1.0, 1.0);  // Clear to black, fully opaque
@@ -599,8 +640,8 @@ function drawScene(gl, programInfo, buffers, deltaTime) {
     gl.disableVertexAttribArray(programInfo.attribLocations.vertexPosition);
     gl.disableVertexAttribArray(programInfo.attribLocations.textureCoord);
 
-    // 如果处于裁剪模式，绘制裁剪框
-    if (isCropping) {
+    // 如果处于裁剪模式，绘制裁剪框（保存到 FBO 时不绘制，避免边框被写进导出图）
+    if (isCropping && !mDumpOneFrame) {
         drawCropBox(gl);
     }
 
@@ -610,8 +651,8 @@ function drawScene(gl, programInfo, buffers, deltaTime) {
 
         if (null != mDumpFBO) {
             const pixels = new Uint8Array(pixWidth * pixHeight * 4);
-            // glReadPixels坐标方向和glViewport一致，都是左下角为原点
-            gl.readPixels(pixLeft, pixBottom, pixWidth, pixHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+            // FBO 尺寸即裁剪后子区域尺寸，从 (0,0) 读取整幅即可
+            gl.readPixels(0, 0, pixWidth, pixHeight, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
 
             mDumpFBO.unbind();
 
@@ -765,9 +806,15 @@ function onMouseMove(event) {
 }
 
 function onMouseUp(event) {
+    const wasDraggingCropBox = isDraggingCropBox;
     mIsDragging = false; // 停止拖动
     isDraggingCropBox = false;
     cropDragMode = null;
+
+    // 裁剪框拖动结束：把框住的部分重新 fitCenter 到整个 Canvas（参考 EditCropRotateState 的 onBoxChanged(finished)）
+    if (wasDraggingCropBox) {
+        applyCrop();
+    }
 }
 
 // 处理裁剪框拖动
@@ -925,27 +972,143 @@ function handleImageDrag(event) {
     console.log(`transX: ${mTransX}, transY: ${mTransY}`);
 }
 
+// 计算“整张当前显示内容”对应的裁剪框（NDC [-1,1]），即 fitCenter 后的图片矩形。
+// 依赖 getDisplayedImageSize（已考虑裁剪子区域 + 旋转 90/270 的宽高交换）。
+function computeFullDisplayCropBox() {
+    const displayedImgSize = getDisplayedImageSize();
+    return {
+        x: -displayedImgSize.displayWidth / mViewportWidth,
+        y: -displayedImgSize.displayHeight / mViewportHeight,
+        width: 2.0 * displayedImgSize.displayWidth / mViewportWidth,
+        height: 2.0 * displayedImgSize.displayHeight / mViewportHeight
+    };
+}
+
+// 裁剪 / 还原按钮入口：
+//  - 已裁剪(mCropped)时按钮语义为“还原”，点击恢复到最初框选整张图片的状态；
+//  - 未裁剪且未进入裁剪：进入裁剪模式，裁剪框覆盖整张显示图片；
+//  - 未裁剪但已在裁剪模式：取消裁剪模式。
 function toggleCrop(event) {
+    if (mCropped) {
+        resetCrop();
+        return;
+    }
+
     isCropping = !isCropping; // 切换裁剪模式
     if (isCropping) {
-        // 初始化裁剪框为图片当前显示部分
-        const displayedImgSize = getDisplayedImageSize();
-        cropBox = {
-            x: -displayedImgSize.displayWidth / mViewportWidth,
-            y: -displayedImgSize.displayHeight / mViewportHeight,
-            width: 2.0 * displayedImgSize.displayWidth / mViewportWidth,
-            height: 2.0 * displayedImgSize.displayHeight / mViewportHeight
-        };
-        initCropBox = {
-            x: -displayedImgSize.displayWidth / mViewportWidth,
-            y: -displayedImgSize.displayHeight / mViewportHeight,
-            width: 2.0 * displayedImgSize.displayWidth / mViewportWidth,
-            height: 2.0 * displayedImgSize.displayHeight / mViewportHeight
-        };
+        // 进入裁剪：复位缩放/平移，让当前显示内容恰好是 fitCenter 矩形，裁剪框贴合该矩形
+        mScale = 1.0;
+        mTransX = 0.0;
+        mTransY = 0.0;
+        cropBox = computeFullDisplayCropBox();
+        initCropBox = { ...cropBox };
+        updateCropBoxBuffer(mGl, cropBox);
         console.log("Crop mode enabled:", cropBox);
     } else {
         console.log("Crop mode disabled");
     }
+    updateCropButtonUI();
+}
+
+// 把当前裁剪框框住的部分提交为新的显示子区域，并 fitCenter 到整个 Canvas。
+// 通过 MVP 逆变换把裁剪框 NDC 角点反算回原始纹理 UV，因此自动兼容旋转/镜像/缩放/平移。
+function applyCrop() {
+    if (!mPlaneTextureInfo || mPlaneTextureInfo.width <= 0) return;
+
+    // 与整图裁剪框几乎一致则视为“未改变”，不提交
+    const full = computeFullDisplayCropBox();
+    const eps = 0.001;
+    if (Math.abs(cropBox.x - full.x) < eps && Math.abs(cropBox.y - full.y) < eps &&
+        Math.abs(cropBox.width - full.width) < eps && Math.abs(cropBox.height - full.height) < eps) {
+        return;
+    }
+
+    const invMvp = mat4.create();
+    if (!mat4.invert(invMvp, mMvpMatrix)) {
+        console.error("applyCrop: MVP not invertible");
+        return;
+    }
+
+    // 裁剪框四角(NDC) -> quad 局部坐标[-1,1] -> 当前纹理 UV 子区域内的比例 -> 原始纹理 UV
+    const du = mCropUV.u1 - mCropUV.u0;
+    const dv = mCropUV.v1 - mCropUV.v0;
+    const corners = [
+        [cropBox.x, cropBox.y],
+        [cropBox.x + cropBox.width, cropBox.y],
+        [cropBox.x, cropBox.y + cropBox.height],
+        [cropBox.x + cropBox.width, cropBox.y + cropBox.height]
+    ];
+    let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+    for (const [nx, ny] of corners) {
+        const local = vec4.fromValues(nx, ny, 0.0, 1.0);
+        vec4.transformMat4(local, local, invMvp);
+        const w = local[3] !== 0 ? local[3] : 1.0;
+        const fx = Math.min(1.0, Math.max(0.0, (local[0] / w + 1.0) / 2.0));
+        const fy = Math.min(1.0, Math.max(0.0, (local[1] / w + 1.0) / 2.0));
+        const u = mCropUV.u0 + fx * du;
+        const v = mCropUV.v0 + fy * dv;
+        uMin = Math.min(uMin, u); uMax = Math.max(uMax, u);
+        vMin = Math.min(vMin, v); vMax = Math.max(vMax, v);
+    }
+
+    if (uMax - uMin < 1e-4 || vMax - vMin < 1e-4) {
+        console.warn("applyCrop: crop region too small, ignored");
+        return;
+    }
+
+    mCropUV = { u0: uMin, v0: vMin, u1: uMax, v1: vMax };
+    updateTexCoordBuffer(mGl);
+
+    // 子区域 fitCenter 填满 Canvas：复位缩放/平移（旋转、镜像保持）
+    mScale = 1.0;
+    mTransX = 0.0;
+    mTransY = 0.0;
+    mCropped = true;
+
+    // 重新把裁剪框贴合到新的整幅显示矩形，方便继续二次裁剪
+    cropBox = computeFullDisplayCropBox();
+    initCropBox = { ...cropBox };
+    updateCropBoxBuffer(mGl, cropBox);
+    updateCropButtonUI();
+    console.log("Crop applied, mCropUV =", mCropUV);
+}
+
+// 还原到最初框选整张图片的状态
+function resetCrop() {
+    mCropUV = { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
+    updateTexCoordBuffer(mGl);
+    mCropped = false;
+    mScale = 1.0;
+    mTransX = 0.0;
+    mTransY = 0.0;
+    if (isCropping) {
+        cropBox = computeFullDisplayCropBox();
+        initCropBox = { ...cropBox };
+        updateCropBoxBuffer(mGl, cropBox);
+    }
+    updateCropButtonUI();
+    console.log("Crop reset to full image");
+}
+
+// 根据裁剪状态更新按钮文字
+function updateCropButtonUI() {
+    const btn = document.getElementById('id_crop_btn');
+    if (!btn) return;
+    btn.textContent = mCropped ? '↺ 还原' : '✂ 裁剪';
+}
+
+// 加载新图片/视频时彻底复位裁剪状态
+function resetCropStateForNewTexture() {
+    isCropping = false;
+    isDraggingCropBox = false;
+    cropDragMode = null;
+    mCropped = false;
+    mCropUV = { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
+    if (mBuffers) updateTexCoordBuffer(mGl);
+    mScale = 1.0;
+    mTransX = 0.0;
+    mTransY = 0.0;
+    updateCropButtonUI();
 }
 
 // 判断鼠标是否在裁剪框上
@@ -1153,11 +1316,21 @@ function loadLineShadersByPath(vertexShaderPath, fragmentShaderPath) {
 }
 
 // 计算 fitCenter 后的图片实际显示尺寸（分辨率）
+// 基于当前裁剪子区域(mCropUV)的像素尺寸，并考虑旋转 90/270 的宽高交换。
 function getDisplayedImageSize() {
     const viewAspect = mViewportWidth / (mViewportHeight > 0 ? mViewportHeight : 1);
-    const imageAspect = mPlaneTextureInfo 
-        ? mPlaneTextureInfo.width / (mPlaneTextureInfo.height > 0 ? mPlaneTextureInfo.height : 1) 
-        : 1;
+
+    let cropW = 1, cropH = 1;
+    if (mPlaneTextureInfo && mPlaneTextureInfo.width > 0 && mPlaneTextureInfo.height > 0) {
+        cropW = (mCropUV.u1 - mCropUV.u0) * mPlaneTextureInfo.width;
+        cropH = (mCropUV.v1 - mCropUV.v0) * mPlaneTextureInfo.height;
+    }
+    // 旋转 90/270 时显示宽高交换
+    const orthogonalRotation = (mRolling % 180.0 != 0.0);
+    if (orthogonalRotation) {
+        const tmp = cropW; cropW = cropH; cropH = tmp;
+    }
+    const imageAspect = cropW / (cropH > 0 ? cropH : 1);
 
     let displayWidth, displayHeight;
     if (imageAspect > viewAspect) {
@@ -1219,10 +1392,13 @@ var mLastAiResultHeight = 0;
  */
 function captureCanvasDataUrl() {
     if (mPlaneTextureInfo && mPlaneTextureInfo.width > 0 && mPlaneTextureInfo.height > 0) {
-        const texWidth = mPlaneTextureInfo.width;
-        const texHeight = mPlaneTextureInfo.height;
+        // 使用裁剪后的子区域像素尺寸；uv 缓冲已是裁剪子区域，identity 矩阵下即导出该区域
+        const croppedSize = getCroppedTexSize();
+        const texWidth = Math.max(1, ~~croppedSize.width);
+        const texHeight = Math.max(1, ~~croppedSize.height);
 
         if (null == mDumpFBO || mDumpFBO.width != texWidth || mDumpFBO.height != texHeight) {
+            if (null != mDumpFBO) mDumpFBO.release();
             mDumpFBO = new FrameBufferObject(mGl, mGl.TEXTURE2, texWidth, texHeight);
         }
         mDumpFBO.bind();
@@ -1313,6 +1489,7 @@ function applyAiResult() {
         mPlaneTextureInfo = loadTextureByImage(mGl, img);
         mScale = 1.0; mTransX = 0; mTransY = 0;
         mPitching = 0; mYawing = 0; mRolling = 0;
+        resetCropStateForNewTexture();
         discardAiResult();
     };
     img.onerror = function () {
@@ -2073,6 +2250,7 @@ function startCanvasPlayback(blobUrl) {
     mRolling = 0;
     mMirrorX = 1.0;
     mMirrorY = 1.0;
+    resetCropStateForNewTexture();
 
     // 确保渲染循环在运行
     if (!mContinuous) {
