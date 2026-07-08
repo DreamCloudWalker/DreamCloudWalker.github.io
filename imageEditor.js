@@ -56,6 +56,9 @@ let cropDragMode = null; // 当前裁剪框拖动模式（'move', 'resize-top', 
 // 因此裁剪与旋转、镜像操作天然关联。
 let mCropUV = { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
 let mCropped = false; // 是否已经执行过裁剪（用于把裁剪按钮切换成“还原”）
+// applyCrop 提交时的基准采样窗口。窗口平移/缩放（露出被裁内容）以它为上限，
+// 避免缩小画面时把采样窗口无限放大到整幅纹理、把裁剪结果“还原”掉。
+let mCropBaseUV = { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
 
 function main() {
     const canvas = document.querySelector("#glcanvas");
@@ -824,23 +827,26 @@ function onMouseWheel(event) {
     console.log(`mScale updated: ${mScale}`);
 }
 
-// 缩放 mCropUV 采样窗口（绕中心）。delta>0 放大画面=窗口缩小；delta<0 缩小=窗口放大（上限为完整纹理）。
+// 裁剪后的缩放：只在采样窗口内缩放（mScale 恒为 1，保证保存的就是窗口内容撑满、不带白边）。
+//  delta>0（放大画面）→ 采样窗口缩小（zoom in 看细节）；
+//  delta<0（缩小画面）→ 采样窗口放大，但上限为基准窗口 mCropBaseUV（缩到裁剪内容填满画布即停，
+//      再缩为 no-op，符合“已 fitCenter 无法再缩小”的预期），绝不越过基准找回被裁内容。
 function zoomCropUVWindow(delta) {
-    const cx = (mCropUV.u0 + mCropUV.u1) / 2.0;
-    const cy = (mCropUV.v0 + mCropUV.v1) / 2.0;
+    const baseW = mCropBaseUV.u1 - mCropBaseUV.u0;
+    const baseH = mCropBaseUV.v1 - mCropBaseUV.v0;
     const winW = mCropUV.u1 - mCropUV.u0;
     const winH = mCropUV.v1 - mCropUV.v0;
-    // 放大画面 → 窗口按 (1 - delta) 缩小；缩小画面 → 窗口放大
+
+    const cx = (mCropUV.u0 + mCropUV.u1) / 2.0;
+    const cy = (mCropUV.v0 + mCropUV.v1) / 2.0;
     const factor = 1.0 - delta;
-    let newW = winW * factor;
-    let newH = winH * factor;
-    // 窗口不超过完整纹理，也不过小
-    const maxW = 1.0, maxH = 1.0, minW = 0.02, minH = 0.02;
-    newW = Math.min(maxW, Math.max(minW, newW));
-    newH = Math.min(maxH, Math.max(minH, newH));
+    // 窗口上限=基准窗口大小（不能扩到基准之外），下限=基准的 10%
+    let newW = Math.min(baseW, Math.max(baseW * 0.1, winW * factor));
+    let newH = Math.min(baseH, Math.max(baseH * 0.1, winH * factor));
+    // clamp 到基准窗口范围内（不越过 mCropBaseUV 边界，避免找回被裁内容）
     let u0 = cx - newW / 2.0, v0 = cy - newH / 2.0;
-    u0 = Math.min(1.0 - newW, Math.max(0.0, u0));
-    v0 = Math.min(1.0 - newH, Math.max(0.0, v0));
+    u0 = Math.min(mCropBaseUV.u1 - newW, Math.max(mCropBaseUV.u0, u0));
+    v0 = Math.min(mCropBaseUV.v1 - newH, Math.max(mCropBaseUV.v0, v0));
     mCropUV = { u0: u0, v0: v0, u1: u0 + newW, v1: v0 + newH };
     updateTexCoordBuffer(mGl);
 }
@@ -1125,6 +1131,7 @@ function applyCrop() {
     }
 
     mCropUV = { u0: uMin, v0: vMin, u1: uMax, v1: vMax };
+    mCropBaseUV = { u0: uMin, v0: vMin, u1: uMax, v1: vMax }; // 记录基准窗口（平移/缩放上限）
     updateTexCoordBuffer(mGl);
 
     // 子区域 fitCenter 填满 Canvas：复位缩放/平移（旋转、镜像保持）
@@ -1144,6 +1151,7 @@ function applyCrop() {
 // 还原到最初框选整张图片的状态
 function resetCrop() {
     mCropUV = { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
+    mCropBaseUV = { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
     updateTexCoordBuffer(mGl);
     mCropped = false;
     mScale = 1.0;
@@ -1172,6 +1180,7 @@ function resetCropStateForNewTexture() {
     cropDragMode = null;
     mCropped = false;
     mCropUV = { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
+    mCropBaseUV = { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
     if (mBuffers) updateTexCoordBuffer(mGl);
     mScale = 1.0;
     mTransX = 0.0;
