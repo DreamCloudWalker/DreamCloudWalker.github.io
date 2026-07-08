@@ -18,7 +18,8 @@
       "Bash(node --check scene/NormalMapModule.js)",
       "WebFetch(domain:agnes-ai.com)",
       "Bash(cd /Users/insta360/Documents/dengjian/dreamcloudwalker.github.io)",
-      "Bash(python3 -m http.server 8080)"
+      "Bash(python3 -m http.server 8080)",
+      "Bash(node --check imageEditor.js)"
     ]
   }
 }

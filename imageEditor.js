@@ -760,8 +760,8 @@ function drawCropBox(gl) {
     gl.vertexAttribPointer(mLineProgram.attribLocations.vertexPosition, 3, gl.FLOAT, false, 0, 0);
     gl.enableVertexAttribArray(mLineProgram.attribLocations.vertexPosition);
 
-    // 白色裁剪框
-    gl.uniform4f(gl.getUniformLocation(mLineProgram.program, 'uColor'), 1.0, 1.0, 1.0, 1.0);
+    // 深蓝色裁剪框（更清晰）
+    gl.uniform4f(gl.getUniformLocation(mLineProgram.program, 'uColor'), 0.06, 0.20, 0.65, 1.0);
     gl.drawArrays(gl.TRIANGLES, 0, verts.length / 3);
 
     gl.disableVertexAttribArray(mLineProgram.attribLocations.vertexPosition);
@@ -805,18 +805,52 @@ function onMouseWheel(event) {
     // 阻止默认滚动行为
     event.preventDefault();
 
-    // 根据滚轮方向调整 mScale 值
     const delta = event.deltaY > 0 ? -0.1 : 0.1;
+
+    // 已裁剪：缩放作用于采样窗口大小（放大→窗口变小看更近；缩小→窗口变大露出更多被裁内容）。
+    if (mCropped) {
+        zoomCropUVWindow(delta);
+        return;
+    }
+
+    // 未裁剪：原缩放逻辑，最小 1.0
     if (mScale + delta < 1.0) {
-        mTransX = 0.0; // 重置平移
-        mTransY = 0.0; // 重置平移
+        mTransX = 0.0;
+        mTransY = 0.0;
     }
     mScale = Math.min(5.0, Math.max(1.0, mScale + delta));
+    clampTransToTarget();
 
     console.log(`mScale updated: ${mScale}`);
 }
 
+// 缩放 mCropUV 采样窗口（绕中心）。delta>0 放大画面=窗口缩小；delta<0 缩小=窗口放大（上限为完整纹理）。
+function zoomCropUVWindow(delta) {
+    const cx = (mCropUV.u0 + mCropUV.u1) / 2.0;
+    const cy = (mCropUV.v0 + mCropUV.v1) / 2.0;
+    const winW = mCropUV.u1 - mCropUV.u0;
+    const winH = mCropUV.v1 - mCropUV.v0;
+    // 放大画面 → 窗口按 (1 - delta) 缩小；缩小画面 → 窗口放大
+    const factor = 1.0 - delta;
+    let newW = winW * factor;
+    let newH = winH * factor;
+    // 窗口不超过完整纹理，也不过小
+    const maxW = 1.0, maxH = 1.0, minW = 0.02, minH = 0.02;
+    newW = Math.min(maxW, Math.max(minW, newW));
+    newH = Math.min(maxH, Math.max(minH, newH));
+    let u0 = cx - newW / 2.0, v0 = cy - newH / 2.0;
+    u0 = Math.min(1.0 - newW, Math.max(0.0, u0));
+    v0 = Math.min(1.0 - newH, Math.max(0.0, v0));
+    mCropUV = { u0: u0, v0: v0, u1: u0 + newW, v1: v0 + newH };
+    updateTexCoordBuffer(mGl);
+}
+
 function onMouseDoubleClick(event) {
+    // 已裁剪时用采样窗口缩放（双击放大/复位），不改 mScale 以免破坏 fitCenter
+    if (mCropped) {
+        zoomCropUVWindow((mCropUV.u1 - mCropUV.u0) > 0.6 ? 0.4 : -0.6);
+        return;
+    }
     // 切换 mScale 的值
     if (mScale !== 3.0) {
         mScale = 3.0;
@@ -850,8 +884,8 @@ function onMouseMove(event) {
     if (isDraggingCropBox) {
         handleCropBoxDrag(event);
     } else if (mIsDragging) {
-        // 裁剪模式下允许在中间区域拖动图片纠正位置（即使未放大）；非裁剪模式保持原逻辑需放大
-        if (isCropping || mScale > 1.0) {
+        // 裁剪模式/已裁剪时允许拖动（移动采样窗口露出被裁内容）；非裁剪未裁剪则需放大
+        if (isCropping || mCropped || mScale > 1.0) {
             handleImageDrag(event);
         }
     }
@@ -915,23 +949,70 @@ function handleCropBoxDrag(event) {
 
 function handleImageDrag(event) {
     if (!mIsDragging) return;
-    if (!isCropping && mScale <= 1.0) return; // 非裁剪模式未放大则不平移
+
+    // 计算鼠标移动的距离
+    const deltaX = event.clientX - mLastMouseX;
+    const deltaY = event.clientY - mLastMouseY;
+
+    // 已裁剪(mCropUV 为子区域)时：拖动 = 移动“采样窗口”在完整纹理内的位置，
+    // 从而把被裁掉的相邻内容重新露出来（而不是在已固定子区域内平移露背景）。
+    if (mCropped) {
+        panCropUVWindow(deltaX, deltaY);
+        return;
+    }
+
+    if (!isCropping && mScale <= 1.0) return; // 非裁剪、未放大、未裁剪：不平移
     const displayedImgSize = getDisplayedImageSize();
     if (displayedImgSize.displayWidth <= 0 || displayedImgSize.displayHeight <= 0) {
         console.warn("Image size is zero, cannot drag.");
         return;
     }
 
-    // 计算鼠标移动的距离并转成 OpenGL 世界坐标偏移
-    const deltaX = event.clientX - mLastMouseX;
-    const deltaY = event.clientY - mLastMouseY;
     mTransX += deltaX / mViewportWidth * 2;  // 转换为 OpenGL 坐标
     mTransY -= deltaY / mViewportHeight * 2;  // Y 轴方向需要反转
 
-    // 约束平移：保证缩放后的图像始终覆盖“目标矩形”。
-    // 裁剪模式下目标矩形是裁剪框，否则是整个视口（参考 GLTexturePreviewView.handleTranslate 的 cropBox 约束）。
-    const scaledW = displayedImgSize.displayWidth * mScale;
-    const scaledH = displayedImgSize.displayHeight * mScale;
+    clampTransToTarget();
+}
+
+// 平移 mCropUV 采样窗口在完整纹理 [0,1] 内的位置（保持窗口宽高不变），露出被裁掉的相邻内容。
+// screenDX/DY 为屏幕像素位移（右/下为正）。图片往左拖(dx<0) → 窗口右移露出右侧内容。
+function panCropUVWindow(screenDX, screenDY) {
+    const size = getDisplayedImageSize();
+    if (size.displayWidth <= 0 || size.displayHeight <= 0) return;
+    const winW = mCropUV.u1 - mCropUV.u0; // 窗口在完整纹理 U 上的宽度
+    const winH = mCropUV.v1 - mCropUV.v0;
+
+    // 屏幕像素 → 窗口内比例 → 完整纹理 UV 位移。往左拖露右边 ⇒ u 增大，故取 -screenDX。
+    // 屏幕 displayWidth 像素对应窗口 winW 的 U 跨度。
+    let dU = -screenDX / size.displayWidth * winW;
+    // 屏幕 y 向下；纹理 v 方向与顶点映射相关：本工程 UNPACK_FLIP_Y，往上拖(dy<0)露下方 ⇒ v 增大。
+    let dV = screenDY / size.displayHeight * winH;
+
+    // 旋转/镜像方向映射
+    const rot = ((mRolling % 360) + 360) % 360;
+    if (rot === 90) { const t = dU; dU = dV; dV = -t; }
+    else if (rot === 180) { dU = -dU; dV = -dV; }
+    else if (rot === 270) { const t = dU; dU = -dV; dV = t; }
+    if (mMirrorX < 0) dU = -dU;
+    if (mMirrorY < 0) dV = -dV;
+
+    // 平移窗口并 clamp 到 [0,1]（保持窗口宽高，防止超出完整纹理露白）
+    let u0 = mCropUV.u0 + dU;
+    let v0 = mCropUV.v0 + dV;
+    u0 = Math.min(1.0 - winW, Math.max(0.0, u0));
+    v0 = Math.min(1.0 - winH, Math.max(0.0, v0));
+    mCropUV = { u0: u0, v0: v0, u1: u0 + winW, v1: v0 + winH };
+    updateTexCoordBuffer(mGl);
+}
+
+// 把 mTransX/mTransY 约束到“图片始终完全覆盖目标矩形”（裁剪模式=裁剪框，否则=整个视口）。
+// 图片比目标大出来的部分即可平移的范围，绕目标中心 clamp。这样裁剪框内永远是图片、不露空白，
+// 且图片比框大时可在框内滑动露出不同部分（参考 GLTexturePreviewView.clampPositionToCropBox）。
+function clampTransToTarget() {
+    const size = getDisplayedImageSize();
+    if (size.displayWidth <= 0 || size.displayHeight <= 0) return;
+    const scaledW = size.displayWidth * mScale;
+    const scaledH = size.displayHeight * mScale;
 
     let targetW = mViewportWidth, targetH = mViewportHeight;
     let targetCX = 0.0, targetCY = 0.0; // 目标矩形中心（NDC）
@@ -939,17 +1020,24 @@ function handleImageDrag(event) {
         const r = cropBoxToPixelRect();
         targetW = r.right - r.left;
         targetH = r.bottom - r.top;
-        // 裁剪框中心的 NDC 坐标
         targetCX = ((r.left + r.right) / 2.0) / mViewportWidth * 2.0 - 1.0;
         targetCY = 1.0 - ((r.top + r.bottom) / 2.0) / mViewportHeight * 2.0;
     }
 
-    // 图像可平移的半幅范围（NDC）：图像比目标大的部分 / 2
-    const rangeX = Math.max(0.0, (scaledW - targetW) / mViewportWidth); // = (scaledW-targetW)/2 * (2/vw)
-    const rangeY = Math.max(0.0, (scaledH - targetH) / mViewportHeight);
-
-    mTransX = Math.min(targetCX + rangeX, Math.max(targetCX - rangeX, mTransX));
-    mTransY = Math.min(targetCY + rangeY, Math.max(targetCY - rangeY, mTransY));
+    // 可平移半幅范围（NDC）：图片比目标大出来的部分 / 2，换算到 NDC。
+    // 若图片比目标小（range<0），则锁定到目标中心，避免露白。
+    const rangeX = (scaledW - targetW) / mViewportWidth;
+    const rangeY = (scaledH - targetH) / mViewportHeight;
+    if (rangeX <= 0) {
+        mTransX = targetCX;
+    } else {
+        mTransX = Math.min(targetCX + rangeX, Math.max(targetCX - rangeX, mTransX));
+    }
+    if (rangeY <= 0) {
+        mTransY = targetCY;
+    } else {
+        mTransY = Math.min(targetCY + rangeY, Math.max(targetCY - rangeY, mTransY));
+    }
 }
 
 // 计算“整张当前显示内容”对应的裁剪框（NDC [-1,1]），即 fitCenter 后的图片矩形。
@@ -1116,15 +1204,20 @@ function setCropBoxFromPixelRect(r) {
     cropBox.height = nyTop - nyBottom;
 }
 
-// 当前裁剪允许的最大范围（即 fitCenter 后的整幅显示矩形）像素坐标，用于约束
+// 当前图片在屏幕上的实际显示矩形（像素，含缩放 mScale 和平移 mTransX/Y），用于约束裁剪框不超出图片
 function displayPixelRect() {
     const size = getDisplayedImageSize();
     const W = mViewportWidth, H = mViewportHeight;
+    const scaledW = size.displayWidth * mScale;
+    const scaledH = size.displayHeight * mScale;
+    // 图片中心像素坐标：NDC 平移 mTransX/Y 换算回像素（y 向下）
+    const cxPix = (mTransX + 1.0) / 2.0 * W;
+    const cyPix = (1.0 - mTransY) / 2.0 * H;
     return {
-        left: (W - size.displayWidth) / 2.0,
-        top: (H - size.displayHeight) / 2.0,
-        right: (W + size.displayWidth) / 2.0,
-        bottom: (H + size.displayHeight) / 2.0
+        left: cxPix - scaledW / 2.0,
+        top: cyPix - scaledH / 2.0,
+        right: cxPix + scaledW / 2.0,
+        bottom: cyPix + scaledH / 2.0
     };
 }
 
