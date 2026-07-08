@@ -640,7 +640,7 @@ function drawScene(gl, programInfo, buffers, deltaTime) {
     gl.disableVertexAttribArray(programInfo.attribLocations.vertexPosition);
     gl.disableVertexAttribArray(programInfo.attribLocations.textureCoord);
 
-    // 如果处于裁剪模式，绘制裁剪框（保存到 FBO 时不绘制，避免边框被写进导出图）
+    // 处于裁剪模式时绘制裁剪框（保存到 FBO 时不绘制，避免边框写进导出图）
     if (isCropping && !mDumpOneFrame) {
         drawCropBox(gl);
     }
@@ -691,32 +691,81 @@ function drawScene(gl, programInfo, buffers, deltaTime) {
     }
 }
 
+// 用 GL 绘制裁剪框：细边框 + 四角加粗折线 + 四边中心加粗线（参考 CropperOverlayView 的表现）。
+// WebGL 的 lineWidth 多数浏览器只支持 1px，无法画粗线，因此这里把每条线段展开成一个矩形（两个三角形）绘制。
 function drawCropBox(gl) {
-    // 更新裁剪框顶点缓冲区
-    updateCropBoxBuffer(gl, cropBox);
+    // 裁剪框像素矩形（用于按屏幕像素设定线宽）
+    const r = cropBoxToPixelRect();
+    const bw = r.right - r.left;
+    const bh = r.bottom - r.top;
+    if (!(bw > 0) || !(bh > 0)) return;
 
-    // 使用默认的着色器程序
+    const W = mViewportWidth, H = mViewportHeight;
+    // 像素 → NDC 换算
+    const pxToNdcX = (px) => px / W * 2.0 - 1.0;
+    const pyToNdcY = (py) => 1.0 - py / H * 2.0;
+    // 线宽（像素）对应的 NDC 半宽
+    const halfNdcX = (widthPx) => widthPx / W;   // (widthPx/2)/W*2
+    const halfNdcY = (widthPx) => widthPx / H;
+
+    // 裁剪框四边（像素坐标）
+    const L = r.left, T = r.top, R = r.right, B = r.bottom;
+
+    const verts = [];
+    // 添加一个轴对齐矩形（像素坐标）到顶点数组（两个三角形）
+    function addRectPx(x0, y0, x1, y1) {
+        const nx0 = pxToNdcX(Math.min(x0, x1)), nx1 = pxToNdcX(Math.max(x0, x1));
+        const ny0 = pyToNdcY(Math.max(y0, y1)), ny1 = pyToNdcY(Math.min(y0, y1));
+        verts.push(nx0, ny0, 0, nx1, ny0, 0, nx0, ny1, 0,
+                   nx0, ny1, 0, nx1, ny0, 0, nx1, ny1, 0);
+    }
+    // 水平粗线段：中心线 y，端点 x0..x1，线宽 thick 像素
+    function addHLine(x0, x1, y, thick) { addRectPx(x0, y - thick / 2, x1, y + thick / 2); }
+    // 竖直粗线段：中心线 x，端点 y0..y1，线宽 thick 像素
+    function addVLine(x, y0, y1, thick) { addRectPx(x - thick / 2, y0, x + thick / 2, y1); }
+
+    const THIN = 2;     // 细边框
+    const THICK = 6;    // 角/边中心加粗线
+    const cornerLen = Math.min(30, bw / 2, bh / 2);
+    const edgeLen = Math.min(44, bw / 2, bh / 2);
+
+    // 1) 细边框（四条细线，向内 0.5*THIN 使其贴合）
+    addHLine(L, R, T, THIN);
+    addHLine(L, R, B, THIN);
+    addVLine(L, T, B, THIN);
+    addVLine(R, T, B, THIN);
+
+    // 2) 四角加粗折线
+    // 左上
+    addHLine(L, L + cornerLen, T, THICK); addVLine(L, T, T + cornerLen, THICK);
+    // 右上
+    addHLine(R - cornerLen, R, T, THICK); addVLine(R, T, T + cornerLen, THICK);
+    // 左下
+    addHLine(L, L + cornerLen, B, THICK); addVLine(L, B - cornerLen, B, THICK);
+    // 右下
+    addHLine(R - cornerLen, R, B, THICK); addVLine(R, B - cornerLen, B, THICK);
+
+    // 3) 四边中心加粗线
+    const cx = (L + R) / 2, cy = (T + B) / 2;
+    addHLine(cx - edgeLen / 2, cx + edgeLen / 2, T, THICK); // 上
+    addHLine(cx - edgeLen / 2, cx + edgeLen / 2, B, THICK); // 下
+    addVLine(L, cy - edgeLen / 2, cy + edgeLen / 2, THICK); // 左
+    addVLine(R, cy - edgeLen / 2, cy + edgeLen / 2, THICK); // 右
+
+    // 上传并绘制
     gl.useProgram(mLineProgram.program);
-
-    // 绑定裁剪框顶点缓冲区
+    gl.disable(gl.DEPTH_TEST); // 裁剪框始终画在最上层，避免被图片 quad 的深度遮挡
     gl.bindBuffer(gl.ARRAY_BUFFER, mBuffers.cropBox);
-    gl.vertexAttribPointer(
-        mLineProgram.attribLocations.vertexPosition,
-        3, // 每个顶点有 3 个分量 (x, y, z)
-        gl.FLOAT,
-        false,
-        0,
-        0
-    );
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.DYNAMIC_DRAW);
+    gl.vertexAttribPointer(mLineProgram.attribLocations.vertexPosition, 3, gl.FLOAT, false, 0, 0);
     gl.enableVertexAttribArray(mLineProgram.attribLocations.vertexPosition);
 
-    // 设置裁剪框颜色
-    gl.uniform4f(gl.getUniformLocation(mLineProgram.program, 'uColor'), 0.0, 0.0, 1.0, 1.0);
-
-    // 绘制裁剪框
-    gl.drawArrays(gl.LINE_LOOP, 0, 4);
+    // 白色裁剪框
+    gl.uniform4f(gl.getUniformLocation(mLineProgram.program, 'uColor'), 1.0, 1.0, 1.0, 1.0);
+    gl.drawArrays(gl.TRIANGLES, 0, verts.length / 3);
 
     gl.disableVertexAttribArray(mLineProgram.attribLocations.vertexPosition);
+    gl.enable(gl.DEPTH_TEST);
 }
 
 function updateHtmlMvpMatrixByRender() {
@@ -779,25 +828,32 @@ function onMouseDoubleClick(event) {
 }
 
 function onMouseDown(event) {
-    const mousePos = screenToWorld(event.clientX, event.clientY);
-
-    if (isCropping && isMouseOnCropBox(mousePos)) {
-        isDraggingCropBox = true;
-        cropDragMode = getCropBoxDragMode(mousePos);
-    } else {
-        mIsDragging = true; // 开始拖动
-        mLastMouseX = event.clientX; // 记录鼠标的初始位置
-        mLastMouseY = event.clientY;
+    // 裁剪模式下：靠近裁剪框的边/角 → 调整裁剪框；点在中间区域 → 落到图片拖动（纠正裁剪位置）
+    if (isCropping) {
+        const p = eventToCanvasPixel(event);
+        const edge = getCropBoxDragMode(p.x, p.y);
+        if (edge) {
+            isDraggingCropBox = true;
+            cropDragMode = edge;
+            mLastMouseX = event.clientX;
+            mLastMouseY = event.clientY;
+            return;
+        }
     }
+    // 拖动图片（放大后可平移以纠正裁剪位置，参考 GLTexturePreviewView.handleTranslate）
+    mIsDragging = true;
+    mLastMouseX = event.clientX;
+    mLastMouseY = event.clientY;
 }
 
 function onMouseMove(event) {
-    const mousePos = screenToWorld(event.clientX, event.clientY);
-
     if (isDraggingCropBox) {
-        handleCropBoxDrag(mousePos);
-    } else if (mIsDragging && mScale > 1.0) {
-        handleImageDrag(event);
+        handleCropBoxDrag(event);
+    } else if (mIsDragging) {
+        // 裁剪模式下允许在中间区域拖动图片纠正位置（即使未放大）；非裁剪模式保持原逻辑需放大
+        if (isCropping || mScale > 1.0) {
+            handleImageDrag(event);
+        }
     }
 
     // 更新鼠标位置
@@ -817,159 +873,83 @@ function onMouseUp(event) {
     }
 }
 
-// 处理裁剪框拖动
-function handleCropBoxDrag(mousePos) {
-    const { x, y, width, height } = cropBox;
+// 把鼠标事件换算成 canvas 内部像素坐标（考虑 CSS 缩放），与 mViewportWidth/Height 同一坐标系
+function eventToCanvasPixel(event) {
+    const canvas = document.querySelector("#glcanvas");
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = mViewportWidth / (rect.width || mViewportWidth);
+    const scaleY = mViewportHeight / (rect.height || mViewportHeight);
+    return {
+        x: (event.clientX - rect.left) * scaleX,
+        y: (event.clientY - rect.top) * scaleY
+    };
+}
+
+// 处理裁剪框边/角拖动（像素空间），限制在显示图片矩形内、并保证最小尺寸。
+function handleCropBoxDrag(event) {
+    const p = eventToCanvasPixel(event);
+    const px = p.x, py = p.y;
+
+    const bound = displayPixelRect();
+    const r = cropBoxToPixelRect();
+    const MIN = 40; // 最小像素尺寸
+
+    // clamp 触点到显示范围内
+    const cx = Math.min(bound.right, Math.max(bound.left, px));
+    const cy = Math.min(bound.bottom, Math.max(bound.top, py));
 
     switch (cropDragMode) {
-        case 'move':
-            const lastMousePos = screenToWorld(mLastMouseX, mLastMouseY);
-            const deltaX = mousePos.x - lastMousePos.x;
-            const deltaY = mousePos.y - lastMousePos.y;
-
-            cropBox.x += deltaX;
-            cropBox.y += deltaY;
-            break;
-        case 'resize-left':
-            cropBox.width += cropBox.x - mousePos.x;
-            cropBox.x = mousePos.x;
-            break;
-        case 'resize-right':
-            cropBox.width = mousePos.x - cropBox.x;
-            break;
-        case 'resize-top':
-            cropBox.height = mousePos.y - cropBox.y;
-            break;
-        case 'resize-bottom':
-            cropBox.height += cropBox.y - mousePos.y;
-            cropBox.y = mousePos.y;
-            break;
-        case 'resize-top-left':
-            cropBox.width += cropBox.x - mousePos.x;
-            cropBox.x = mousePos.x;
-            cropBox.height = mousePos.y - cropBox.y;
-            break;
-        case 'resize-top-right':
-            cropBox.width = mousePos.x - cropBox.x;
-            cropBox.height = mousePos.y - cropBox.y;
-            break;
-        case 'resize-bottom-left':
-            cropBox.width += cropBox.x - mousePos.x;
-            cropBox.x = mousePos.x;
-            cropBox.height += cropBox.y - mousePos.y;
-            cropBox.y = mousePos.y;
-            break;
-        case 'resize-bottom-right':
-            cropBox.width = mousePos.x - cropBox.x;
-            cropBox.height += cropBox.y - mousePos.y;
-            cropBox.y = mousePos.y;
-            break;
+        case 'resize-left': r.left = Math.min(cx, r.right - MIN); break;
+        case 'resize-right': r.right = Math.max(cx, r.left + MIN); break;
+        case 'resize-top': r.top = Math.min(cy, r.bottom - MIN); break;
+        case 'resize-bottom': r.bottom = Math.max(cy, r.top + MIN); break;
+        case 'resize-top-left': r.left = Math.min(cx, r.right - MIN); r.top = Math.min(cy, r.bottom - MIN); break;
+        case 'resize-top-right': r.right = Math.max(cx, r.left + MIN); r.top = Math.min(cy, r.bottom - MIN); break;
+        case 'resize-bottom-left': r.left = Math.min(cx, r.right - MIN); r.bottom = Math.max(cy, r.top + MIN); break;
+        case 'resize-bottom-right': r.right = Math.max(cx, r.left + MIN); r.bottom = Math.max(cy, r.top + MIN); break;
     }
 
-    // 限制裁剪框的最小尺寸
-    cropBox.width = Math.max(cropBox.width, 0.1);
-    cropBox.height = Math.max(cropBox.height, 0.1);
-
-    // 更新裁剪框缓冲区
+    setCropBoxFromPixelRect(r);
     updateCropBoxBuffer(mGl, cropBox);
 }
 
 function handleImageDrag(event) {
-    if (!mIsDragging || mScale <= 1.0) return; // 如果没有拖动或未放大，则不处理移动事件
+    if (!mIsDragging) return;
+    if (!isCropping && mScale <= 1.0) return; // 非裁剪模式未放大则不平移
     const displayedImgSize = getDisplayedImageSize();
     if (displayedImgSize.displayWidth <= 0 || displayedImgSize.displayHeight <= 0) {
         console.warn("Image size is zero, cannot drag.");
         return;
     }
 
-    // 计算鼠标移动的距离
+    // 计算鼠标移动的距离并转成 OpenGL 世界坐标偏移
     const deltaX = event.clientX - mLastMouseX;
     const deltaY = event.clientY - mLastMouseY;
-    // 更新图片的位置
-    mTransX += deltaX / mViewportWidth * 2; // 转换为 OpenGL 坐标
-    mTransY -= deltaY / mViewportHeight * 2; // Y 轴方向需要反转
+    mTransX += deltaX / mViewportWidth * 2;  // 转换为 OpenGL 坐标
+    mTransY -= deltaY / mViewportHeight * 2;  // Y 轴方向需要反转
 
-    /** 限制平移范围 **/ 
-    // 计算缩放后的图像实际显示尺寸（分辨率）
-    const scaledDisplayedImgWidth = displayedImgSize.displayWidth * mScale;
-    const scaledDisplayedImgHeight = displayedImgSize.displayHeight * mScale;
-    // 图像左下角在屏幕左下角时的屏幕坐标
-    const imgLeftBottomScreen = {
-        x: scaledDisplayedImgWidth / 2.0,
-        y: (mViewportHeight - scaledDisplayedImgHeight / 2.0)
-    };
-    // 图像右上角在屏幕右上角时的屏幕坐标
-    const imgRightTopScreen = {
-        x: (mViewportWidth - scaledDisplayedImgWidth / 2.0) ,
-        y: scaledDisplayedImgHeight / 2.0
-    };
-    // 图像右下角在屏幕右下角时的屏幕坐标
-    const imgRightBottomScreen = {
-        x: (mViewportWidth - scaledDisplayedImgWidth / 2.0),
-        y: (mViewportHeight - scaledDisplayedImgHeight / 2.0)
-    };
-    // 图像左上角在屏幕左上角时的屏幕坐标
-    const imgLeftTopScreen = {
-        x: scaledDisplayedImgWidth / 2.0,
-        y: scaledDisplayedImgHeight / 2.0
-    };
+    // 约束平移：保证缩放后的图像始终覆盖“目标矩形”。
+    // 裁剪模式下目标矩形是裁剪框，否则是整个视口（参考 GLTexturePreviewView.handleTranslate 的 cropBox 约束）。
+    const scaledW = displayedImgSize.displayWidth * mScale;
+    const scaledH = displayedImgSize.displayHeight * mScale;
 
-    if (scaledDisplayedImgWidth > mViewportWidth && scaledDisplayedImgHeight > mViewportHeight) {
-        const realLeftBottomOpenGLWorld = screenToWorld(imgRightTopScreen.x, imgRightTopScreen.y);
-        const realRightTopOpenGLWorld = screenToWorld(imgLeftBottomScreen.x, imgLeftBottomScreen.y);
-        console.log(`imgScaledWidthHeight over: realLeftBottomOpenGLWorld: ${JSON.stringify(realLeftBottomOpenGLWorld)}`);
-        console.log(`imgScaledWidthHeight over: realRightTopOpenGLWorld: ${JSON.stringify(realRightTopOpenGLWorld)}`);
-        if (mTransX < realLeftBottomOpenGLWorld.x) {
-            mTransX = realLeftBottomOpenGLWorld.x;
-        }
-        if (mTransX > realRightTopOpenGLWorld.x) {
-            mTransX = realRightTopOpenGLWorld.x;
-        }
-        if (mTransY < realLeftBottomOpenGLWorld.y) {
-            mTransY = realLeftBottomOpenGLWorld.y;
-        }
-        if (mTransY > realRightTopOpenGLWorld.y) {
-            mTransY = realRightTopOpenGLWorld.y;
-        }
-    } else if (scaledDisplayedImgWidth > mViewportWidth) {
-        const realLeftBottomOpenGLWorld = screenToWorld(imgRightBottomScreen.x, imgRightBottomScreen.y);
-        const realRightTopOpenGLWorld = screenToWorld(imgLeftTopScreen.x, imgLeftTopScreen.y);
-        console.log(`imgScaledWidth over: realLeftBottomOpenGLWorld: ${JSON.stringify(realLeftBottomOpenGLWorld)}`);
-        console.log(`imgScaledWidth over: realRightTopOpenGLWorld: ${JSON.stringify(realRightTopOpenGLWorld)}`);
-        if (mTransX < realLeftBottomOpenGLWorld.x) {
-            mTransX = realLeftBottomOpenGLWorld.x;
-        }
-        if (mTransX > realRightTopOpenGLWorld.x) {
-            mTransX = realRightTopOpenGLWorld.x;
-        }
-        if (mTransY < realLeftBottomOpenGLWorld.y) {
-            mTransY = realLeftBottomOpenGLWorld.y;
-        }
-        if (mTransY > realRightTopOpenGLWorld.y) {
-            mTransY = realRightTopOpenGLWorld.y;
-        }
-    } else if (scaledDisplayedImgHeight > mViewportHeight) { 
-        const realLeftBottomOpenGLWorld = screenToWorld(imgLeftTopScreen.x, imgLeftTopScreen.y);
-        const realRightTopOpenGLWorld = screenToWorld(imgRightBottomScreen.x, imgRightBottomScreen.y);
-        console.log(`imgScaledHeight over: realLeftBottomOpenGLWorld: ${JSON.stringify(realLeftBottomOpenGLWorld)}`);
-        console.log(`imgScaledHeight over: realRightTopOpenGLWorld: ${JSON.stringify(realRightTopOpenGLWorld)}`);
-        if (mTransX < realLeftBottomOpenGLWorld.x) {
-            mTransX = realLeftBottomOpenGLWorld.x;
-        }
-        if (mTransX > realRightTopOpenGLWorld.x) {
-            mTransX = realRightTopOpenGLWorld.x;
-        }
-        if (mTransY < realLeftBottomOpenGLWorld.y) {
-            mTransY = realLeftBottomOpenGLWorld.y;
-        }
-        if (mTransY > realRightTopOpenGLWorld.y) {
-            mTransY = realRightTopOpenGLWorld.y;
-        }
-    } else {
-        console.warn("Image size is scaled, should not happend here!");
+    let targetW = mViewportWidth, targetH = mViewportHeight;
+    let targetCX = 0.0, targetCY = 0.0; // 目标矩形中心（NDC）
+    if (isCropping) {
+        const r = cropBoxToPixelRect();
+        targetW = r.right - r.left;
+        targetH = r.bottom - r.top;
+        // 裁剪框中心的 NDC 坐标
+        targetCX = ((r.left + r.right) / 2.0) / mViewportWidth * 2.0 - 1.0;
+        targetCY = 1.0 - ((r.top + r.bottom) / 2.0) / mViewportHeight * 2.0;
     }
 
-    console.log(`transX: ${mTransX}, transY: ${mTransY}`);
+    // 图像可平移的半幅范围（NDC）：图像比目标大的部分 / 2
+    const rangeX = Math.max(0.0, (scaledW - targetW) / mViewportWidth); // = (scaledW-targetW)/2 * (2/vw)
+    const rangeY = Math.max(0.0, (scaledH - targetH) / mViewportHeight);
+
+    mTransX = Math.min(targetCX + rangeX, Math.max(targetCX - rangeX, mTransX));
+    mTransY = Math.min(targetCY + rangeY, Math.max(targetCY - rangeY, mTransY));
 }
 
 // 计算“整张当前显示内容”对应的裁剪框（NDC [-1,1]），即 fitCenter 后的图片矩形。
@@ -1111,43 +1091,69 @@ function resetCropStateForNewTexture() {
     updateCropButtonUI();
 }
 
-// 判断鼠标是否在裁剪框上
-function isMouseOnCropBox(mousePos) {
-    const { x, y, width, height } = cropBox;
-    const margin = 0.05; // 边缘检测范围
-    return (
-        mousePos.x >= x - margin &&
-        mousePos.x <= x + width + margin &&
-        mousePos.y >= y - margin &&
-        mousePos.y <= y + height + margin
-    );
+// ── 裁剪框坐标转换（cropBox 内部用 NDC y-up；命中/绘制用 client 像素 y-down）──
+// NDC → 像素矩形 {left, top, right, bottom}
+function cropBoxToPixelRect() {
+    const W = mViewportWidth, H = mViewportHeight;
+    const left = (cropBox.x + 1.0) / 2.0 * W;
+    const right = (cropBox.x + cropBox.width + 1.0) / 2.0 * W;
+    // ndcY 越大越靠上 → 像素 y 越小
+    const top = (1.0 - (cropBox.y + cropBox.height)) / 2.0 * H;
+    const bottom = (1.0 - cropBox.y) / 2.0 * H;
+    return { left, top, right, bottom };
 }
 
-// 获取裁剪框拖动模式
-function getCropBoxDragMode(mousePos) {
-    const { x, y, width, height } = cropBox;
-    const margin = 0.05;
-
-    if (Math.abs(mousePos.x - x) < margin && Math.abs(mousePos.y - y) < margin) {
-        return 'resize-bottom-left'; // 左下角
-    } else if (Math.abs(mousePos.x - (x + width)) < margin && Math.abs(mousePos.y - y) < margin) {
-        return 'resize-bottom-right'; // 右下角
-    } else if (Math.abs(mousePos.x - x) < margin && Math.abs(mousePos.y - (y + height)) < margin) {
-        return 'resize-top-left'; // 左上角
-    } else if (Math.abs(mousePos.x - (x + width)) < margin && Math.abs(mousePos.y - (y + height)) < margin) {
-        return 'resize-top-right'; // 右上角
-    } else if (Math.abs(mousePos.x - x) < margin) {
-        return 'resize-left'; // 左边
-    } else if (Math.abs(mousePos.x - (x + width)) < margin) {
-        return 'resize-right'; // 右边
-    } else if (Math.abs(mousePos.y - y) < margin) {
-        return 'resize-bottom'; // 下边
-    } else if (Math.abs(mousePos.y - (y + height)) < margin) {
-        return 'resize-top'; // 上边
-    } else {
-        return 'move'; // 移动整个裁剪框
-    }
+// 像素矩形 → 写回 cropBox(NDC)
+function setCropBoxFromPixelRect(r) {
+    const W = mViewportWidth, H = mViewportHeight;
+    const nxL = r.left / W * 2.0 - 1.0;
+    const nxR = r.right / W * 2.0 - 1.0;
+    const nyTop = 1.0 - r.top / H * 2.0;      // 上边 → 较大 ndcY
+    const nyBottom = 1.0 - r.bottom / H * 2.0; // 下边 → 较小 ndcY
+    cropBox.x = nxL;
+    cropBox.y = nyBottom;
+    cropBox.width = nxR - nxL;
+    cropBox.height = nyTop - nyBottom;
 }
+
+// 当前裁剪允许的最大范围（即 fitCenter 后的整幅显示矩形）像素坐标，用于约束
+function displayPixelRect() {
+    const size = getDisplayedImageSize();
+    const W = mViewportWidth, H = mViewportHeight;
+    return {
+        left: (W - size.displayWidth) / 2.0,
+        top: (H - size.displayHeight) / 2.0,
+        right: (W + size.displayWidth) / 2.0,
+        bottom: (H + size.displayHeight) / 2.0
+    };
+}
+
+// 命中检测：返回拖动模式（边/角），中间区域返回 null → 交给图片拖动。
+// 参考 CropperOverlayView.getActiveEdge（阈值内靠边/角才响应）。
+const CROP_TOUCH_THRESHOLD = 24; // 像素
+function getCropBoxDragMode(px, py) {
+    const r = cropBoxToPixelRect();
+    const t = CROP_TOUCH_THRESHOLD;
+    const nearLeft = Math.abs(px - r.left) < t;
+    const nearRight = Math.abs(px - r.right) < t;
+    const nearTop = Math.abs(py - r.top) < t;
+    const nearBottom = Math.abs(py - r.bottom) < t;
+    // 要求整体仍在框附近（含阈值外扩），避免在远处误判
+    const inX = px >= r.left - t && px <= r.right + t;
+    const inY = py >= r.top - t && py <= r.bottom + t;
+    if (!inX || !inY) return null;
+
+    if (nearLeft && nearTop) return 'resize-top-left';
+    if (nearRight && nearTop) return 'resize-top-right';
+    if (nearLeft && nearBottom) return 'resize-bottom-left';
+    if (nearRight && nearBottom) return 'resize-bottom-right';
+    if (nearLeft) return 'resize-left';
+    if (nearRight) return 'resize-right';
+    if (nearTop) return 'resize-top';
+    if (nearBottom) return 'resize-bottom';
+    return null; // 中间区域 → 拖动图片
+}
+
 
 function toggleFilterOptions() {
     const filterOptions = document.getElementById('filterOptions');
