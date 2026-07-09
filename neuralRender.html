@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="utf-8">
+    <title>神经渲染 · tiny-NeRF (WebGL2)</title>
+    <link rel="stylesheet" href="public/webgl.css" type="text/css">
+    <style>
+        body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+               margin: 0; padding: 20px; background: #f4f4f4; color: #222; }
+        h1 { font-size: 20px; margin: 0 0 4px; }
+        .sub { color: #666; font-size: 13px; margin-bottom: 16px; }
+        .layout { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+        #glcanvas { width: 384px; height: 384px; image-rendering: pixelated;
+                    background: #000; border: 1px solid #ccc; cursor: grab; border-radius: 4px; }
+        #glcanvas:active { cursor: grabbing; }
+        #probe { width: 384px; height: 200px; background: #fff;
+                 border: 1px solid #ccc; border-radius: 4px; margin-top: 10px; }
+        .panel { max-width: 480px; font-size: 14px; line-height: 1.65; }
+        #status { font-family: Consolas, monospace; font-size: 12px; color: #0a6;
+                  margin-top: 8px; min-height: 18px; }
+        #probe-hint { font-size: 12px; color: #888; margin-top: 4px; }
+        .ctrl { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px;
+                padding: 12px 16px; margin-bottom: 12px; }
+        .ctrl h3 { font-size: 14px; margin: 0 0 8px; color: #2c3e50; }
+        .row { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 13px; }
+        .row label { width: 96px; color: #444; }
+        .row input[type=range] { flex: 1; }
+        .row .val { width: 28px; text-align: right; font-family: Consolas, monospace; color: #c0392b; }
+        .row .note { color: #999; font-size: 12px; }
+        .modes label { margin-right: 14px; font-size: 13px; cursor: pointer; }
+        .hint { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px;
+                padding: 12px 16px; margin-top: 12px; }
+        .hint b { color: #c0392b; }
+        code { background: #eee; padding: 1px 5px; border-radius: 3px; font-size: 12px; }
+        .tag { display: inline-block; background: #2c3e50; color: #fff; font-size: 11px;
+               padding: 2px 8px; border-radius: 10px; margin-right: 6px; }
+        .step { border-left: 3px solid #3498db; padding-left: 10px; margin: 10px 0; }
+        .step b { color: #2980b9; }
+        /* 0 基础导读区 */
+        .primer { background: #fff; border: 1px solid #e0e0e0; border-radius: 8px;
+                  padding: 4px 22px 18px; margin-bottom: 18px; max-width: 920px; }
+        .primer > summary { cursor: pointer; font-size: 16px; font-weight: 600;
+                  color: #2c3e50; padding: 14px 0 6px; list-style: none; }
+        .primer > summary::before { content: "▸ "; color: #3498db; }
+        .primer[open] > summary::before { content: "▾ "; }
+        .primer h4 { font-size: 15px; color: #2980b9; margin: 18px 0 6px; }
+        .primer p { font-size: 14px; line-height: 1.75; margin: 8px 0; color: #333; }
+        .primer .analogy { background: #f0f7fb; border-left: 3px solid #3498db;
+                  padding: 8px 14px; border-radius: 4px; margin: 10px 0; color: #34495e; }
+        .primer table { border-collapse: collapse; margin: 10px 0; font-size: 13px; width: 100%; }
+        .primer th, .primer td { border: 1px solid #e0e0e0; padding: 6px 10px; text-align: left; }
+        .primer th { background: #f7f7f7; }
+        .primer .k { color: #c0392b; font-weight: 600; }
+    </style>
+</head>
+<body>
+    <h1>神经渲染：tiny-NeRF 前向推理 <span class="tag">WebGL2</span></h1>
+    <div class="sub">拖动旋转视角 · 滚轮缩放 · <b>Shift+单击</b>剖析任一像素的光线 · 全程在 shader 里跑神经网络</div>
+
+    <details class="primer" open>
+        <summary>神经渲染是什么？（0 基础导读，点击展开/收起）</summary>
+
+        <h4>一、先说传统渲染怎么画一个 3D 物体</h4>
+        <p>你在游戏里看到的每一个 3D 模型，本质都是一堆<b>三角形网格</b>：美术用建模软件一个顶点一个顶点搭出形状，
+        再贴上"图片"（纹理）当皮肤，最后计算机算光照，把这些三角形投影到屏幕上。
+        整个过程里，物体的形状和颜色是被人<b>显式地、一块一块地存下来</b>的。</p>
+
+        <div class="analogy">🧩 打个比方：传统渲染像<b>乐高积木</b>——你得先有一块块实体积木（三角形、纹理），
+        拼出来才能看。想要更精细，就得用更多、更小的积木。</div>
+
+        <h4>二、神经渲染换了个思路：让神经网络"记住"整个场景</h4>
+        <p>神经渲染不存三角形、也不存纹理图片。它训练一个<b>神经网络</b>（就是一个数学函数），
+        让这个函数<b>把整个 3D 场景"背下来"</b>。你问它："空间中 (x, y, z) 这个点，长什么样？"
+        它就回答："这里有没有东西（密度），以及是什么颜色。"</p>
+
+        <div class="analogy">🎨 换个比方：神经渲染像一位<b>画家的记忆</b>——他没有把画一笔一笔存下来，
+        而是"记住了"这个场景。你从任何新角度问他"从这里看是什么样"，他都能凭记忆画出来。</div>
+
+        <p>右边这个能旋转的推土机，<b>不是模型文件</b>——它是一个只有 15300 个数字（网络权重）的小函数"想象"出来的。
+        你拖动换角度时，屏幕上每个像素都是这个函数<b>现场算</b>出来的，而训练时它<b>从没见过</b>这些角度。
+        这正是神经渲染最神奇的地方：<b>用少量照片，学会从任意新视角重建场景</b>。</p>
+
+        <h4>三、NeRF：这个 Demo 用的方法</h4>
+        <p>本 Demo 用的是 2020 年提出、引爆整个领域的方法 <b>NeRF</b>（Neural Radiance Fields，神经辐射场）。
+        它的完整流程可以用一句大白话概括：</p>
+        <div class="analogy">从相机射出一条条<b>光线</b>穿过画面上的每个像素 → 在每条光线上<b>取若干点</b> →
+        问神经网络<b>每个点的颜色和密度</b> → 把这条线上所有点的颜色<b>按密度加权混合</b>，
+        就得到这个像素的最终颜色。</div>
+        <p>"按密度加权混合"这一步叫<b>体渲染（volume rendering）</b>：想象光线像穿过一团<b>有浓淡的雾</b>，
+        雾浓（密度高）的地方挡住后面、贡献自己的颜色；雾稀的地方光线穿过去。物体表面就是"雾"突然变浓的位置。
+        右下角的曲线图就是在实时展示这团"雾"沿光线的浓淡变化。</p>
+
+        <table>
+            <tr><th>关键词</th><th>0 基础理解</th></tr>
+            <tr><td class="k">MLP / 神经网络</td><td>一个能"记住"场景的数学函数：输入一个 3D 坐标，输出颜色和密度</td></tr>
+            <tr><td class="k">密度 σ</td><td>这个点"有多少东西"。σ 大 = 实心/表面，σ ≈ 0 = 空气</td></tr>
+            <tr><td class="k">位置编码</td><td>把坐标"放大细节"的技巧。没有它，网络只能画出模糊团块（控件①可亲手验证）</td></tr>
+            <tr><td class="k">体渲染</td><td>把一条光线上所有采样点的颜色，按密度加权混合成一个像素颜色</td></tr>
+            <tr><td class="k">新视角合成</td><td>用训练时没见过的角度看场景——神经渲染的核心能力</td></tr>
+        </table>
+
+        <h4>四、怎么玩这个 Demo（边操作边理解）</h4>
+        <p>建议按顺序试一遍，每一步都能"看见"上面讲的概念：</p>
+        <p>① 把右侧<b>「位置编码频段」拖到 0</b> → 推土机变成模糊团块；再<b>拖回 6</b> → 棱角细节回来了。
+        这就理解了"位置编码"为什么关键。<br>
+        ② 把<b>「采样点数」调小</b> → 出现断层/条纹，因为"雾"采样太粗；调大 → 变平滑。<br>
+        ③ 切换<b>「渲染模式」</b>到"累积密度"，白色区域就是网络认为"实心"的地方。<br>
+        ④ <b>Shift+单击</b>推土机上任意一点 → 下方画出这条光线的密度曲线（红）和颜色贡献权重（蓝）。
+        红线的尖峰，就是光线撞到物体表面的位置。</p>
+    </details>
+
+    <div class="layout">
+        <div>
+            <canvas id="glcanvas" width="128" height="128"></canvas>
+            <div id="status">加载权重中…</div>
+            <canvas id="probe" width="384" height="200"></canvas>
+            <div id="probe-hint">Shift+单击画面上的物体，查看这条光线上的密度与权重曲线</div>
+        </div>
+
+        <div class="panel">
+            <div class="ctrl">
+                <h3>① 位置编码频段 L</h3>
+                <div class="row">
+                    <label>生效频段</label>
+                    <input type="range" id="s-embed" min="0" max="6" step="1" value="6">
+                    <span class="val" id="v-embed">6</span>
+                </div>
+                <div class="note">拖到 0：只剩原始坐标，网络无法表达高频细节 → 模糊团块。<br>
+                    调大：逐步恢复棱角和纹理。这是 NeRF 能出细节的关键。</div>
+            </div>
+
+            <div class="ctrl">
+                <h3>② 每条光线采样点数</h3>
+                <div class="row">
+                    <label>采样点</label>
+                    <input type="range" id="s-samples" min="2" max="64" step="1" value="64">
+                    <span class="val" id="v-samples">64</span>
+                </div>
+                <div class="note">太少 → 断层/条纹（积分不准）；越多越平滑但越慢。</div>
+            </div>
+
+            <div class="ctrl">
+                <h3>③ 渲染模式</h3>
+                <div class="modes">
+                    <label><input type="radio" name="mode" value="0" checked> 颜色</label>
+                    <label><input type="radio" name="mode" value="1"> 深度图</label>
+                    <label><input type="radio" name="mode" value="2"> 累积密度</label>
+                </div>
+                <div class="note">同一个网络，输出不同中间量：深度图看几何远近，累积密度看"哪里是实心"。</div>
+            </div>
+
+            <div class="step">
+                <p style="margin:6px 0">屏幕上每个像素的颜色，都是一个<b>小型 MLP</b> 实时算出来的：</p>
+                <ol style="margin:6px 0">
+                    <li>相机发出一条光线，沿线均匀采样 N 个 3D 点；</li>
+                    <li>每点做<b>位置编码</b>（正弦/余弦升维，控件①）；</li>
+                    <li>MLP 输出该点<b>颜色 c</b> 和<b>密度 σ</b>；</li>
+                    <li><b>体渲染积分</b>：C = Σ Tᵢ·αᵢ·cᵢ，其中 αᵢ=1−e<sup>−σᵢδ</sup>，Tᵢ=Π(1−αⱼ)。</li>
+                </ol>
+                <p style="margin:6px 0; color:#666">下方曲线就是第 4 步：红线是网络给出的密度 σ(t)，
+                蓝色填充是权重 w=T·α（每个点最终"贡献"多少颜色）。密度峰值处权重最大——那就是光线撞到物体表面的地方。</p>
+            </div>
+
+            <div class="hint">
+                <p style="margin-top:0"><b>为什么必须是 WebGL2？</b></p>
+                网络的 <code>15300</code> 个权重被打包进一张 <code>RGBA32F</code> 浮点纹理，
+                shader 用 <code>texelFetch</code> 按整数下标精确读取，逐层做矩阵乘法。
+                浮点纹理 + 整数寻址 + <code>#version 300 es</code> 动态循环——正是 WebGL1 缺失、本站升级 WebGL2 的核心能力。
+            </div>
+
+            <p style="color:#888; font-size:13px; margin-top:12px">
+            模型：位置编码 L=6，4 层宽度 64 的 MLP，每光线最多 64 采样点。
+            经典 NeRF lego 低分辨率数据集（黑背景），CPU 训练约 6 分钟，全图自检 PSNR ≈ 20.6 dB。
+            </p>
+        </div>
+    </div>
+
+    <script src="public/gl-matrix.js"></script>
+    <script src="neuralRender.js"></script>
+</body>
+</html>

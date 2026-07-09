@@ -19,7 +19,23 @@
       "WebFetch(domain:agnes-ai.com)",
       "Bash(cd /Users/insta360/Documents/dengjian/dreamcloudwalker.github.io)",
       "Bash(python3 -m http.server 8080)",
-      "Bash(node --check imageEditor.js)"
+      "Bash(node --check imageEditor.js)",
+      "Bash(python -c \"import numpy; print\\('numpy', numpy.__version__\\)\")",
+      "Bash(python -c \"import torch; print\\('torch', torch.__version__\\)\")",
+      "Bash(python -c \"import tensorflow as tf; print\\('tf', tf.__version__\\)\")",
+      "Bash(python -c ' *)",
+      "Bash(python _quick.py)",
+      "Bash(python train_tiny_nerf.py)",
+      "Bash(python export_tiny_nerf.py)",
+      "Bash(mkdir -p neural)",
+      "Bash(cp /d/Debug/nerf_export/weights.bin neural/)",
+      "Bash(cp /d/Debug/nerf_export/nerf_meta.json neural/)",
+      "Bash(python -c \"import json; m=json.load\\(open\\('neural/nerf_meta.json'\\)\\); print\\('white_bg=',m['render']['white_bg']\\)\")",
+      "Bash(python -c \"import json; m=json.load\\(open\\('/d/Github/WebGL/DreamCloudWalker.github.io/neural/nerf_meta.json'\\)\\); print\\('repo white_bg=',m['render']['white_bg']\\)\")",
+      "Bash(python -c \"import json; m=json.load\\(open\\(r'd:/Github/WebGL/DreamCloudWalker.github.io/neural/nerf_meta.json'\\)\\); print\\('repo white_bg=',m['render']['white_bg']\\)\")",
+      "Bash(node --check neuralRender.js)",
+      "Bash(python3 -c ' *)",
+      "Bash(node --check base/GLCanvas.js)"
     ]
   }
 }

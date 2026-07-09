@@ -16,8 +16,17 @@ class GLCanvas {
         let gl = null;
         try {
             gl = glView.getContext('webgl', {antialias:true});
+            // getContext 在失败时返回 null（不抛异常），例如 GPU 进程刚复位、
+            // 浏览器暂时拒绝创建上下文时。此时必须判空，否则后续 gl.xxx 会崩。
+            if (!gl) {
+                console.error("WebGL context creation returned null (GPU 复位或浏览器不支持)。请重启浏览器后重试。");
+                this.mGL        = null;
+                this.mGLView    = glView;
+                this.mIsGLValid = false;
+                return;
+            }
             glView.glCanvas = this;
-    
+
             this.mGL              = gl;
             this.mGLView          = glView;
             this.mIsGLValid       = true;
@@ -32,6 +41,11 @@ class GLCanvas {
   
     create() {
         console.log('[onGLCreated]');
+        // GL 上下文无效（如 GPU 复位后创建失败）时不继续初始化，避免 null 崩溃。
+        if (!this.mIsGLValid || !this.mGL) {
+            console.error('[GLCanvas] GL 无效，跳过初始化。请重启浏览器后重试。');
+            return;
+        }
         this.onGLCreated();
         this.mIsGLValid = true;
         initialize(this);

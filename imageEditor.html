@@ -343,6 +343,23 @@
       </div>
     </div>
 
+    <!-- ═══ 滤镜选项 ═══ -->
+    <div id="filterOptions" class="card" style="display:none;">
+      <div class="card__header">
+        <span class="card__title">🎨 滤镜选择</span>
+      </div>
+      <div class="card__body">
+        <form id="filterForm" class="filter-grid" onchange="onFilterChange(event)">
+          <label><input type="radio" name="filter" value="filter1" checked style="display:none;"><img src="./texture/lut_none.jpg" alt="无滤镜"></label>
+          <label><input type="radio" name="filter" value="filter2" style="display:none;"><img src="./texture/lut_yellow.png" alt="滤镜2"></label>
+          <label><input type="radio" name="filter" value="filter3" style="display:none;"><img src="./texture/lut_purple.png" alt="滤镜3"></label>
+          <label><input type="radio" name="filter" value="filter4" style="display:none;"><img src="./texture/lut_2.png" alt="滤镜4"></label>
+          <label><input type="radio" name="filter" value="filter5" style="display:none;"><img src="./texture/lut_3.png" alt="滤镜5"></label>
+          <label><input type="radio" name="filter" value="filter6" style="display:none;"><img src="./texture/lut_4.png" alt="滤镜6"></label>
+        </form>
+      </div>
+    </div>
+
     <!-- ═══ API Key（共享） ═══ -->
     <div class="card ai-card" style="margin-top:10px;">
       <div class="card__body" style="padding:12px 20px;">
@@ -522,23 +539,6 @@
             <span>AI 生成</span>
           </div>
         </div>
-      </div>
-    </div>
-
-    <!-- ═══ 滤镜选项 ═══ -->
-    <div id="filterOptions" class="card" style="display:none;">
-      <div class="card__header">
-        <span class="card__title">🎨 滤镜选择</span>
-      </div>
-      <div class="card__body">
-        <form id="filterForm" class="filter-grid" onchange="onFilterChange(event)">
-          <label><input type="radio" name="filter" value="filter1" checked style="display:none;"><img src="./texture/lut_none.jpg" alt="无滤镜"></label>
-          <label><input type="radio" name="filter" value="filter2" style="display:none;"><img src="./texture/lut_yellow.png" alt="滤镜2"></label>
-          <label><input type="radio" name="filter" value="filter3" style="display:none;"><img src="./texture/lut_purple.png" alt="滤镜3"></label>
-          <label><input type="radio" name="filter" value="filter4" style="display:none;"><img src="./texture/lut_2.png" alt="滤镜4"></label>
-          <label><input type="radio" name="filter" value="filter5" style="display:none;"><img src="./texture/lut_3.png" alt="滤镜5"></label>
-          <label><input type="radio" name="filter" value="filter6" style="display:none;"><img src="./texture/lut_4.png" alt="滤镜6"></label>
-        </form>
       </div>
     </div>
 
