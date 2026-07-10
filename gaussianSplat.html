@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="utf-8">
+    <title>高斯泼溅 · 3D Gaussian Splatting (WebGL2)</title>
+    <link rel="stylesheet" href="public/webgl.css" type="text/css">
+    <style>
+        body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+               margin: 0; padding: 20px; background: #f4f4f4; color: #222; }
+        h1 { font-size: 20px; margin: 0 0 4px; }
+        .sub { color: #666; font-size: 13px; margin-bottom: 16px; }
+        .layout { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+        #glcanvas { width: 512px; height: 512px; background: #000;
+                    border: 1px solid #ccc; cursor: grab; border-radius: 4px; }
+        #glcanvas:active { cursor: grabbing; }
+        .panel { max-width: 480px; font-size: 14px; line-height: 1.65; }
+        #status { font-family: Consolas, monospace; font-size: 12px; color: #0a6;
+                  margin-top: 8px; min-height: 18px; }
+        .ctrl { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px;
+                padding: 12px 16px; margin-bottom: 12px; }
+        .ctrl h3 { font-size: 14px; margin: 0 0 8px; color: #2c3e50; }
+        .row { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 13px; }
+        .row label { width: 88px; color: #444; }
+        .row input[type=range] { flex: 1; }
+        .row .val { width: 56px; text-align: right; font-family: Consolas, monospace; color: #c0392b; }
+        .note { color: #999; font-size: 12px; }
+        .modes label, .chk label { font-size: 13px; cursor: pointer; margin-right: 14px; }
+        code { background: #eee; padding: 1px 5px; border-radius: 3px; font-size: 12px; }
+        .tag { display: inline-block; background: #8e44ad; color: #fff; font-size: 11px;
+               padding: 2px 8px; border-radius: 10px; margin-right: 6px; }
+        .primer { background: #fff; border: 1px solid #e0e0e0; border-radius: 8px;
+                  padding: 4px 22px 18px; margin-bottom: 18px; max-width: 920px; }
+        .primer > summary { cursor: pointer; font-size: 16px; font-weight: 600;
+                  color: #2c3e50; padding: 14px 0 6px; list-style: none; }
+        .primer > summary::before { content: "▸ "; color: #8e44ad; }
+        .primer[open] > summary::before { content: "▾ "; }
+        .primer h4 { font-size: 15px; color: #8e44ad; margin: 18px 0 6px; }
+        .primer p { font-size: 14px; line-height: 1.75; margin: 8px 0; color: #333; }
+        .primer .analogy { background: #f6f0fa; border-left: 3px solid #8e44ad;
+                  padding: 8px 14px; border-radius: 4px; margin: 10px 0; color: #34495e; }
+        .primer table { border-collapse: collapse; margin: 10px 0; font-size: 13px; width: 100%; }
+        .primer th, .primer td { border: 1px solid #e0e0e0; padding: 6px 10px; text-align: left; }
+        .primer th { background: #f7f7f7; }
+        .primer .k { color: #c0392b; font-weight: 600; }
+        .vs { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px;
+              padding: 12px 16px; margin-top: 12px; }
+        .vs table { border-collapse: collapse; width: 100%; font-size: 13px; }
+        .vs th, .vs td { border: 1px solid #e8e8e8; padding: 6px 9px; text-align: left; }
+        .vs th { background: #faf7fc; }
+        .cmp-link { color: #2980b9; }
+    </style>
+</head>
+<body>
+    <h1>高斯泼溅：3D Gaussian Splatting <span class="tag">WebGL2</span></h1>
+    <div class="sub">拖动旋转 · 滚轮缩放 · 成千上万个 3D 高斯椭球被"泼"到屏幕上 —— 与 <a href="neuralRender.html" class="cmp-link">NeRF Demo</a> 是同一台 lego 的两种表示</div>
+
+    <details class="primer" open>
+        <summary>高斯泼溅是什么？它和 NeRF 有什么不同？（0 基础导读）</summary>
+
+        <h4>一、先回忆 NeRF 的做法（隐式）</h4>
+        <p>在 <a href="neuralRender.html" class="cmp-link">NeRF Demo</a> 里，场景被"藏"在一个神经网络里。要画一个像素，得沿光线取很多点、
+        每个点都问一遍网络"这里什么颜色、多密"，再积分。效果好，但<b>每个像素都要跑很多次神经网络，很慢</b>。</p>
+
+        <h4>二、高斯泼溅的做法（显式）</h4>
+        <p>3D 高斯泼溅（3DGS，2023 年提出）反过来：它不藏在网络里，而是把场景<b>显式地表示成成千上万个"3D 高斯椭球"</b>。
+        每个椭球有自己的位置、大小形状、朝向、颜色和透明度——像一团团<b>带颜色的、软边的橡皮泥</b>堆在空间里。</p>
+        <div class="analogy">🎨 打个比方：NeRF 像"凭记忆逐笔重画"，高斯泼溅像用一堆<b>半透明的彩色棉花糖</b>把物体堆出来——
+        每团棉花糖就是一个高斯，堆得够多就成了完整的物体。</div>
+        <p>画面上这台推土机的每一小片，都是一个高斯椭球。本 Demo 里它们是从 NeRF Demo 那个训练好的网络里
+        <b>采样提取</b>出来的——所以两个 Demo 画的是同一台 lego，只是表示方式完全不同。</p>
+
+        <h4>三、"泼溅"是怎么画出来的</h4>
+        <p>渲染一帧的流程（右侧控件都对应其中一步）：</p>
+        <ol>
+            <li><b>投影</b>：把每个 3D 高斯椭球按相机角度"拍扁"投影成屏幕上的一个 2D 椭圆（控件①）；</li>
+            <li><b>排序</b>：把所有椭圆按<b>离相机的远近</b>排序（控件②，很关键！）；</li>
+            <li><b>混合</b>：从最远的开始，一个个按透明度叠加（alpha 混合）到画面上。</li>
+        </ol>
+        <p>因为是"排序 + 叠加半透明椭圆"，不需要对每个像素跑神经网络，所以<b>比 NeRF 快几个数量级</b>，能实时渲染。</p>
+
+        <table>
+            <tr><th>关键词</th><th>0 基础理解</th></tr>
+            <tr><td class="k">高斯 / 椭球</td><td>一团中间浓、边缘淡（软边）的彩色"橡皮泥"，是场景的基本积木</td></tr>
+            <tr><td class="k">协方差 / 朝向</td><td>决定椭球的胖瘦和朝哪个方向躺——贴合物体表面时它是扁的</td></tr>
+            <tr><td class="k">泼溅 (splatting)</td><td>把 3D 椭球投影成屏幕上的 2D 椭圆"泼"上去</td></tr>
+            <tr><td class="k">深度排序</td><td>半透明物体必须从远到近画，否则颜色会算错（控件②可亲眼验证）</td></tr>
+        </table>
+
+        <h4>四、怎么玩（边操作边理解）</h4>
+        <p>① 拖动<b>「高斯胖瘦」</b>到很小 → 看到一颗颗独立的椭球；调大 → 它们融合成连续表面。切换<b>「圆点/椭圆」</b>
+        看各向异性椭球如何贴合表面。<br>
+        ② <b>关掉「深度排序」</b> → 画面立刻出现颜色穿帮、闪烁——这就是为什么排序必不可少。<br>
+        ③ 拖动<b>「高斯数量」</b> → 从稀疏的几千个点，到稠密的五万个，看物体如何"长"出来。</p>
+    </details>
+
+    <div class="layout">
+        <div>
+            <canvas id="glcanvas" width="384" height="384"></canvas>
+            <div id="status">加载高斯数据中…</div>
+        </div>
+
+        <div class="panel">
+            <div class="ctrl">
+                <h3>① 高斯基元与投影</h3>
+                <div class="row">
+                    <label>高斯胖瘦</label>
+                    <input type="range" id="s-scale" min="20" max="300" step="5" value="100">
+                    <span class="val" id="v-scale">1.00</span>
+                </div>
+                <div class="modes">
+                    <label><input type="radio" name="splat" value="1" checked> 真实椭圆（各向异性）</label>
+                    <label><input type="radio" name="splat" value="0"> 圆点（各向同性）</label>
+                </div>
+                <div class="note">调小看独立椭球，调大看它们融合成表面。椭圆会贴合物体表面朝向。</div>
+            </div>
+
+            <div class="ctrl">
+                <h3>② 深度排序的必要性</h3>
+                <div class="chk">
+                    <label><input type="checkbox" id="c-sort" checked> 启用深度排序（从远到近混合）</label>
+                </div>
+                <div class="note">取消勾选：半透明高斯的叠加顺序错乱，画面出现颜色穿帮/闪烁。
+                    这说明为什么 3DGS 每帧都要按相机重新排序。</div>
+            </div>
+
+            <div class="ctrl">
+                <h3>③ 高斯数量 / 密度阈值</h3>
+                <div class="row">
+                    <label>显示数量</label>
+                    <input type="range" id="s-count" min="500" max="53094" step="500" value="20000">
+                    <span class="val" id="v-count">20000</span>
+                </div>
+                <div class="note">高斯按重要性（不透明度）排序，滑块从最重要的开始取。点越多，物体越完整。</div>
+            </div>
+
+            <div class="vs">
+                <h3 style="margin:0 0 8px; font-size:14px; color:#2c3e50">④ NeRF vs 3DGS 对比</h3>
+                <table>
+                    <tr><th></th><th>NeRF</th><th>3D 高斯泼溅</th></tr>
+                    <tr><td>表示</td><td>隐式神经场（MLP）</td><td>显式高斯基元集合</td></tr>
+                    <tr><td>渲染</td><td>逐像素光线采样 + 体渲染</td><td>投影 + 排序 + alpha 混合</td></tr>
+                    <tr><td>速度</td><td>慢（每像素跑网络）</td><td>快（可实时，本页几毫秒）</td></tr>
+                    <tr><td>存储</td><td>小（本例 1.5 万权重）</td><td>大（本例 5 万高斯 ×14 值）</td></tr>
+                    <tr><td>编辑</td><td>难（改网络）</td><td>易（直接增删/移动高斯）</td></tr>
+                </table>
+                <p style="margin:8px 0 0; font-size:13px; color:#666">
+                打开 <a href="neuralRender.html" class="cmp-link">NeRF Demo</a> 对比同一台 lego 的两种画法。</p>
+            </div>
+        </div>
+    </div>
+
+    <script src="public/gl-matrix.js"></script>
+    <script src="gaussianSplat.js"></script>
+</body>
+</html>

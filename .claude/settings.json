@@ -35,7 +35,16 @@
       "Bash(python -c \"import json; m=json.load\\(open\\(r'd:/Github/WebGL/DreamCloudWalker.github.io/neural/nerf_meta.json'\\)\\); print\\('repo white_bg=',m['render']['white_bg']\\)\")",
       "Bash(node --check neuralRender.js)",
       "Bash(python3 -c ' *)",
-      "Bash(node --check base/GLCanvas.js)"
+      "Bash(node --check base/GLCanvas.js)",
+      "Bash(python extract_gaussians.py)",
+      "Bash(python verify_gaussians.py)",
+      "Bash(mkdir -p gaussian)",
+      "Bash(cp /d/Debug/gauss_export/gaussians.bin gaussian/)",
+      "Bash(cp /d/Debug/gauss_export/gauss_meta.json gaussian/)",
+      "Bash(python -c \"import json;print\\(json.load\\(open\\('gaussian/gauss_meta.json'\\)\\)\\)\")",
+      "Bash(node --check gaussianSplat.js)",
+      "Bash(node -e ' *)",
+      "Bash(python verify_ewa.py)"
     ]
   }
 }
