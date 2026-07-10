@@ -44,7 +44,13 @@
       "Bash(python -c \"import json;print\\(json.load\\(open\\('gaussian/gauss_meta.json'\\)\\)\\)\")",
       "Bash(node --check gaussianSplat.js)",
       "Bash(node -e ' *)",
-      "Bash(python verify_ewa.py)"
+      "Bash(python verify_ewa.py)",
+      "Bash(python decode_f16_sogs.py)",
+      "Bash(python verify_f16.py)",
+      "Bash(node --check gsViewer.js)",
+      "Bash(python verify_f16_sh.py)",
+      "Bash(node -e *)",
+      "Bash(node --check \"/d/Github/WebGL/DreamCloudWalker.github.io/gsViewer.js\")"
     ]
   }
 }

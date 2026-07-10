@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="utf-8">
+    <title>WebGPU 高斯泼溅查看器 · 真实 3DGS 模型</title>
+    <link rel="stylesheet" href="public/webgl.css" type="text/css">
+    <style>
+        body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+               margin: 0; padding: 20px; background: #f4f4f4; color: #222; }
+        h1 { font-size: 20px; margin: 0 0 4px; }
+        .sub { color: #666; font-size: 13px; margin-bottom: 16px; }
+        .layout { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+        #gpucanvas { width: 512px; height: 512px; background: #05060a;
+                     border: 1px solid #ccc; cursor: grab; border-radius: 4px; }
+        #gpucanvas:active { cursor: grabbing; }
+        .panel { max-width: 470px; font-size: 14px; line-height: 1.65; }
+        #status { font-family: Consolas, monospace; font-size: 12px; color: #0a6;
+                  margin-top: 8px; min-height: 18px; }
+        .ctrl { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px;
+                padding: 12px 16px; margin-bottom: 12px; }
+        .ctrl h3 { font-size: 14px; margin: 0 0 8px; color: #2c3e50; }
+        .row { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 13px; }
+        .row label { width: 92px; color: #444; }
+        .row input[type=range] { flex: 1; }
+        .row .val { width: 40px; text-align: right; font-family: Consolas, monospace; color: #c0392b; }
+        .note { color: #999; font-size: 12px; }
+        code { background: #eee; padding: 1px 5px; border-radius: 3px; font-size: 12px; }
+        .tag { display: inline-block; background: #d35400; color: #fff; font-size: 11px;
+               padding: 2px 8px; border-radius: 10px; margin-right: 6px; }
+        .primer { background: #fff; border: 1px solid #e0e0e0; border-radius: 8px;
+                  padding: 4px 22px 18px; margin-bottom: 18px; max-width: 940px; }
+        .primer > summary { cursor: pointer; font-size: 16px; font-weight: 600;
+                  color: #2c3e50; padding: 14px 0 6px; list-style: none; }
+        .primer > summary::before { content: "▸ "; color: #d35400; }
+        .primer[open] > summary::before { content: "▾ "; }
+        .primer h4 { font-size: 15px; color: #d35400; margin: 18px 0 6px; }
+        .primer p { font-size: 14px; line-height: 1.75; margin: 8px 0; }
+        .primer .analogy { background: #fdf3ec; border-left: 3px solid #d35400;
+                  padding: 8px 14px; border-radius: 4px; margin: 10px 0; color: #34495e; }
+        .primer table { border-collapse: collapse; margin: 10px 0; font-size: 13px; width: 100%; }
+        .primer th, .primer td { border: 1px solid #e0e0e0; padding: 6px 10px; text-align: left; }
+        .primer th { background: #f7f7f7; }
+        .primer .k { color: #c0392b; font-weight: 600; }
+        .warn { background: #fff8e1; border: 1px solid #ffe082; border-radius: 6px;
+                padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: #6d4c00; }
+        a { color: #2980b9; }
+    </style>
+</head>
+<body>
+    <h1>WebGPU 高斯泼溅查看器 <span class="tag">WebGPU</span></h1>
+    <div class="sub">加载真实训练的 3DGS 模型（47 万高斯）· GPU 排序 · 完整球谐 · 拖动旋转 / 滚轮缩放</div>
+
+    <div class="warn">
+        ⚠ 本页需要 <b>WebGPU</b>（Chrome/Edge 113+ 或 Safari 17+）。若显示"不支持 WebGPU"，请升级浏览器。
+        与本站其它 WebGL2 Demo 不同，这是首个用 WebGPU 的页面。
+    </div>
+
+    <details class="primer" open>
+        <summary>这个 Demo 和前面的高斯泼溅有什么不同？（0 基础导读）</summary>
+
+        <h4>一、这次是"真货"</h4>
+        <p>前一个 <a href="gaussianSplat.html">高斯泼溅 Demo</a> 里的推土机，是我从 NeRF"翻录"出来的 5 万个高斯，效果打了折扣。
+        这一次加载的是一个<b>真正训练出来的 3DGS 模型</b>——一架 F-16 战斗机，<b>47 万个高斯</b>，
+        由他人用真实照片训练、从 <a href="https://superspl.at/" target="_blank">SuperSplat</a> 导出。</p>
+        <div class="analogy">🛩️ 模型来源：<a href="https://superspl.at/scene/e3ae0f24" target="_blank">Lockheed Martin F-16 AM</a>，
+        作者 Sai Kiran，CC-BY 4.0 授权。</div>
+
+        <h4>二、为什么这次用 WebGPU，而不是 WebGL2？</h4>
+        <p>47 万个高斯，每一帧都要按离相机的远近<b>重新排序</b>（半透明混合必须从后往前）。
+        前一个 Demo 在 CPU 上排序，几万个还行；到了几十万个，CPU 每帧排序就跟不上了。</p>
+        <p><b>WebGPU 的杀手锏是 compute shader</b>——能把排序也搬到 GPU 上并行做。本页用 GPU 上的
+        <b>双调排序（bitonic sort）</b>，47 万个高斯每帧排序毫无压力。这正是 WebGPU 相比 WebGL2 的核心优势：
+        不只是画三角形，还能用 GPU 做通用并行计算。</p>
+
+        <h4>三、什么是"球谐颜色"？</h4>
+        <p>真实模型里，每个高斯的颜色<b>不是固定的</b>，而是<b>随观察角度变化</b>——就像金属表面的高光，
+        转个角度就挪位置了。这靠<b>球谐函数（Spherical Harmonics, SH）</b>编码：每个高斯存一组系数，
+        渲染时根据"从哪个方向看它"实时算出颜色。拖动右侧「球谐阶数」滑块可以开关这个效果。</p>
+
+        <table>
+            <tr><th>关键词</th><th>0 基础理解</th></tr>
+            <tr><td class="k">SOGS 格式</td><td>把 47 万高斯的属性压缩进几张 WebP 图片，网页加载后解码。注意：这些图<b>不是神经纹理</b>，只是数据压缩容器</td></tr>
+            <tr><td class="k">compute shader</td><td>WebGPU 特有：让 GPU 做通用并行计算（这里用来排序），WebGL2 没有</td></tr>
+            <tr><td class="k">bitonic sort</td><td>一种适合 GPU 并行的排序算法</td></tr>
+            <tr><td class="k">球谐 SH</td><td>用一组系数表示"颜色随视角怎么变"，还原金属高光</td></tr>
+        </table>
+
+        <h4>四、怎么玩</h4>
+        <p>① <b>关掉「深度排序」</b> → 立刻看到严重穿帮（半透明高斯顺序错乱）。<br>
+        ② 调「球谐阶数」0↔3 → 观察颜色/高光的细微变化（此模型是哑光灰机身，变化较小）。<br>
+        ③ 调「高斯胖瘦」→ 看椭球从独立到融合。<br>
+        对比 <a href="neuralRender.html">NeRF</a>（隐式·慢·小）与本页 3DGS（显式·快·大）两种神经渲染路线。</p>
+    </details>
+
+    <div class="layout">
+        <div>
+            <canvas id="gpucanvas" width="512" height="512"></canvas>
+            <div id="status">初始化 WebGPU…</div>
+        </div>
+
+        <div class="panel">
+            <div class="ctrl">
+                <h3>① 深度排序（GPU compute）</h3>
+                <label style="font-size:13px; cursor:pointer">
+                    <input type="checkbox" id="c-sort" checked> 启用 GPU 双调排序（从远到近混合）</label>
+                <div class="note">取消勾选：47 万半透明高斯叠加顺序错乱，画面严重穿帮。这说明为什么每帧都要在 GPU 上重排序。</div>
+            </div>
+
+            <div class="ctrl">
+                <h3>② 球谐阶数（视角相关颜色）</h3>
+                <div class="row">
+                    <label>SH 阶数</label>
+                    <input type="range" id="s-sh" min="0" max="3" step="1" value="3">
+                    <span class="val" id="v-sh">3</span>
+                </div>
+                <div class="note">0＝只用基础色；3＝完整球谐，颜色随视角变化。此模型哑光涂装，差异较微妙。</div>
+            </div>
+
+            <div class="ctrl">
+                <h3>③ 高斯胖瘦</h3>
+                <div class="row">
+                    <label>缩放</label>
+                    <input type="range" id="s-scale" min="20" max="250" step="5" value="100">
+                    <span class="val" id="v-scale">1.00</span>
+                </div>
+                <div class="note">调小看独立椭球颗粒，调大让它们融合成连续表面。</div>
+            </div>
+        </div>
+    </div>
+
+    <script src="public/gl-matrix.js"></script>
+    <script src="gsViewer.js"></script>
+</body>
+</html>
