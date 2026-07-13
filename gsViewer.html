@@ -92,6 +92,50 @@
         对比 <a href="neuralRender.html">NeRF</a>（隐式·慢·小）与本页 3DGS（显式·快·大）两种神经渲染路线。</p>
     </details>
 
+    <details class="primer">
+        <summary>踩坑复盘：这个查看器是怎么从"满身毛刺"调好的？（五轮调试实录）</summary>
+
+        <h4>症状与真凶（先说结论）</h4>
+        <p>手写的 WebGPU 版本一开始渲染出的 F-16 <b>满身毛刺、整体发糊</b>，和 PlayCanvas 参考版没法比。前后改了五轮，
+        真正的 bug 只有一个：<b>四元数（旋转）解码的分量排布错了</b>，导致约 3/4 的高斯朝向随机错乱，
+        每个椭球戳向错误方向，宏观上就是毛刺 + 发糊。</p>
+        <div class="analogy">🔑 最坑的一点：这个错误<b>不报错、不崩溃、还能通过编译</b>——因为错误的四元数模长仍然是 1，
+        是个"合法但转错方向"的旋转。所以它一路绿灯，却在渲染里悄悄作恶。</div>
+
+        <h4>四条弯路（都错在"改渲染参数"）</h4>
+        <table>
+            <tr><th>轮次</th><th>我以为的问题</th><th>结果</th></tr>
+            <tr><td class="k">一</td><td>色彩空间 / 低通 / 不透明度</td><td>几乎没变化（色彩空间经核对本就一致）</td></tr>
+            <tr><td class="k">二</td><td>椭圆投影方案，改成特征值分解</td><td>还是没变化</td></tr>
+            <tr><td class="k">三</td><td>焦距和 clip 偏移的 2 倍尺度 bug</td><td>没变化——因为两处 2 倍<b>正好互相抵消</b></td></tr>
+            <tr><td class="k">四</td><td>只是"不够锐"，加低通滑块微调</td><td>滑块拖了几乎没差别 ← 决定性线索</td></tr>
+        </table>
+        <p>第四轮的"滑块无效"才是转折点：<b>如果只是糊了一点，低通滑块必然有反应；调了完全没用，
+        只能说明高斯本身的形状/朝向就是错的</b>，跟渲染参数无关。</p>
+
+        <h4>真凶：smallest-three 四元数解码</h4>
+        <p>高斯的旋转用 <b>smallest-three 压缩</b>：只存四元数里三个较小的分量，最大的那个由"模长为 1"反推，
+        再用一个标志位记录它原本在第几位。解码时要把这个最大分量<b>插回正确位置</b>。PlayCanvas 用一张显式 switch 表
+        （<code>mode = a 通道 - 252</code>），而且排布很不规则：</p>
+        <table>
+            <tr><th>mode</th><th>0</th><th>1</th><th>2</th><th>3</th></tr>
+            <tr><td class="k">(x,y,z,w)</td><td>a,b,c,<b>d</b></td><td><b>d</b>,b,c,a</td><td>b,<b>d</b>,c,a</td><td>b,c,<b>d</b>,a</td></tr>
+        </table>
+        <p>原代码图省事用了数组插入 <code>splice(li, 0, big)</code>，它和这张表<b>在每个 mode 下都不等价</b>。
+        用纯 Node 脚本对拍验证：随便造 5 组字节，两种解法解出的四元数<b>全部不同，且模长都是 1</b>——
+        正好印证了"合法但转错方向"。修复就是老实照抄那张 switch 表。</p>
+
+        <h4>五条经验</h4>
+        <p>① <b>调参完全无效时，别再调参，往上游查数据。</b><br>
+        ② <b>"公式对"不等于"布局对"</b>——四元数分量的数值公式一开始就对，错的是排列顺序。<br>
+        ③ <b>没有可视环境时先装"眼睛"</b>：加版本标记 + <code>getCompilationInfo()</code> 捕获编译错误，
+        才能分清"改了没用"和"改了没生效"。<br>
+        ④ <b>不报错的 bug 最危险</b>，用独立脚本对参考实现做数值对拍是抓它最快的手段。<br>
+        ⑤ <b>有参考实现就逐行对拍，不要跳读</b>——真正逐行读四元数解码的那一轮，五分钟就定位了。</p>
+
+        <p style="color:#999;font-size:13px">完整长文见 <code>blog/gsViewerDebug.md</code>。</p>
+    </details>
+
     <div class="layout">
         <div>
             <canvas id="gpucanvas" width="512" height="512"></canvas>
@@ -124,6 +168,22 @@
                     <span class="val" id="v-scale">1.00</span>
                 </div>
                 <div class="note">调小看独立椭球颗粒，调大让它们融合成连续表面。</div>
+            </div>
+
+            <div class="ctrl">
+                <h3>④ 锐度微调</h3>
+                <div class="row">
+                    <label>低通(越小越锐)</label>
+                    <input type="range" id="s-lowpass" min="0" max="60" step="1" value="30">
+                    <span class="val" id="v-lowpass">0.30</span>
+                </div>
+                <div class="row">
+                    <label>不透明度增益</label>
+                    <input type="range" id="s-opak" min="100" max="300" step="5" value="100">
+                    <span class="val" id="v-opak">1.00</span>
+                </div>
+                <div class="note">低通＝抗锯齿模糊量，与 PlayCanvas 一致默认 0.30，往小拖更锐利（可能出锯齿）；
+                不透明度增益 &gt;1 让机身更实。这两项只影响观感，不改高斯本身的形状与朝向。</div>
             </div>
         </div>
     </div>

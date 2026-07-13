@@ -36,6 +36,8 @@ let lastSortT = 0;                // 上次重排时间（拖动中限流用）
 let shDegree = 3;        // 0..3 生效球谐阶数
 let sortEnabled = true;
 let scaleFactor = 1.0;
+let lowpass = 0.3;       // 抗锯齿低通(锐度)：越小越锐，PlayCanvas 默认 0.3
+let opacityK = 1.0;      // 不透明度增益：>1 让表面更实
 
 // ---------------------------------------------------------------------------
 async function main() {
@@ -62,10 +64,12 @@ async function main() {
     canvas.width = Math.round(cssSize * dpr);
     canvas.height = Math.round(cssSize * dpr);
 
+    let framing = null;
     try {
-        showStatus('加载并解码 SOGS 模型…');
+        showStatus('[v3-pc-tuned] 加载并解码 SOGS 模型…');
         const data = await loadSOGS();
         gsCount = data.count;
+        framing = { bbMin: data.bbMin, bbMax: data.bbMax };
         showStatus(`解码完成，${gsCount.toLocaleString()} 个高斯，正在建立 GPU 资源…`);
         buildGPU(data);
     } catch (e) {
@@ -74,13 +78,14 @@ async function main() {
         return;
     }
 
-    initCamera();
+    initCamera(framing);
     bindUI();
     requestRender();
 }
 
 function showError(msg) { const el = document.querySelector('#status'); if (el) el.textContent = '⚠ ' + msg; console.error(msg); }
 function showStatus(msg) { const el = document.querySelector('#status'); if (el) el.textContent = msg; }
+function gl_canvasW() { const c = document.querySelector('#gpucanvas'); return c ? `${c.width}×${c.height}` : '?'; }
 
 // ---------------------------------------------------------------------------
 // 读取一张 WebP 的像素（RGBA8）
@@ -120,6 +125,9 @@ async function loadSOGS() {
     const base = new Float32Array(N * 14);
     // 高阶球谐：每高斯 shDirs*3 个系数，单独一块（较大，用 Float32）
     const shHi = new Float32Array(N * shDirs * 3);
+    // 位置包围盒（翻转后坐标），用于相机自动取景
+    const bbMin = [Infinity, Infinity, Infinity];
+    const bbMax = [-Infinity, -Infinity, -Infinity];
 
     for (let i = 0; i < N; i++) {
         const p4 = i * 4;
@@ -129,18 +137,36 @@ async function loadSOGS() {
             const lv = mins[c] + t * (maxs[c] - mins[c]);
             base[i * 14 + c] = Math.sign(lv) * (Math.exp(Math.abs(lv)) - 1);
         }
+        // SOG 坐标系为 Y 向下：绕 Z 轴转 180°使机身正立（对齐 pcViewer 的
+        // setLocalEulerAngles(0,0,180)）。位置 (x,y,z)->(-x,-y,z)，把旋转焊进
+        // 数据里，排序与朝向即可保持一致，无需在每帧变换。
+        base[i * 14]     = -base[i * 14];
+        base[i * 14 + 1] = -base[i * 14 + 1];
+        for (let c = 0; c < 3; c++) {
+            const v = base[i * 14 + c];
+            if (v < bbMin[c]) bbMin[c] = v;
+            if (v > bbMax[c]) bbMax[c] = v;
+        }
         // scales
         for (let c = 0; c < 3; c++) base[i * 14 + 3 + c] = Math.exp(scCb[sc.px[p4 + c]]);
-        // quats（最大分量法）
-        const li = qa.px[p4 + 3] - 252;
-        const r0 = qa.px[p4] / 255 * Math.SQRT2 - 1 / Math.SQRT2;
-        const r1 = qa.px[p4 + 1] / 255 * Math.SQRT2 - 1 / Math.SQRT2;
-        const r2 = qa.px[p4 + 2] / 255 * Math.SQRT2 - 1 / Math.SQRT2;
-        const big = Math.sqrt(Math.max(0, 1 - (r0 * r0 + r1 * r1 + r2 * r2)));
-        const qv = [r0, r1, r2];
-        qv.splice(li, 0, big);                     // 插回最大分量 -> xyzw
-        base[i * 14 + 6] = qv[0]; base[i * 14 + 7] = qv[1];
-        base[i * 14 + 8] = qv[2]; base[i * 14 + 9] = qv[3];
+        // quats（smallest-three 编码）：a通道-252=最大分量所在模式。
+        // ⚠必须严格照抄 PlayCanvas 的 switch 布局——之前用 splice 插入位置
+        // 与之不等价，导致约 3/4 高斯朝向错乱 = 满身毛刺（四轮 bug 的真凶）。
+        const a = qa.px[p4]     / 255 * Math.SQRT2 - 1 / Math.SQRT2;
+        const b = qa.px[p4 + 1] / 255 * Math.SQRT2 - 1 / Math.SQRT2;
+        const c = qa.px[p4 + 2] / 255 * Math.SQRT2 - 1 / Math.SQRT2;
+        const d = Math.sqrt(Math.max(0, 1 - (a * a + b * b + c * c)));
+        const mode = qa.px[p4 + 3] - 252;
+        let qx0, qy0, qz0, qw0;
+        switch (mode) {
+            case 0:  qx0 = a; qy0 = b; qz0 = c; qw0 = d; break;
+            case 1:  qx0 = d; qy0 = b; qz0 = c; qw0 = a; break;
+            case 2:  qx0 = b; qy0 = d; qz0 = c; qw0 = a; break;
+            default: qx0 = b; qy0 = c; qz0 = d; qw0 = a; break; // case 3
+        }
+        // Z-180 旋转 qZ⊗q（qZ=(0,0,1,0)）：(x,y,z,w) -> (-y, x, w, -z)
+        base[i * 14 + 6] = -qy0; base[i * 14 + 7] = qx0;
+        base[i * 14 + 8] = qw0;  base[i * 14 + 9] = -qz0;
         // sh0 -> DC 颜色
         base[i * 14 + 10] = 0.5 + SH_C0 * s0Cb[s0.px[p4]];
         base[i * 14 + 11] = 0.5 + SH_C0 * s0Cb[s0.px[p4 + 1]];
@@ -162,7 +188,7 @@ async function loadSOGS() {
         }
     }
 
-    return { count: N, base, shHi, shDirs };
+    return { count: N, base, shHi, shDirs, bbMin, bbMax };
 }
 
 // ---------------------------------------------------------------------------
@@ -183,6 +209,8 @@ struct Uni {
     viewport: vec2<f32>,
     scaleFactor: f32,
     shDegree: i32,
+    lowpass: f32,      // 抗锯齿低通(dilation)值，越小越锐；PlayCanvas 默认 0.3
+    opacityK: f32,     // 不透明度增益，>1 让表面更实
 };
 @group(0) @binding(0) var<storage, read> gauss: array<Gaussian>;
 @group(0) @binding(1) var<storage, read> shHi: array<f32>;   // N*shDirs*3
@@ -192,7 +220,7 @@ struct Uni {
 struct VSOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) color: vec3<f32>,
-    @location(1) quad: vec2<f32>,
+    @location(1) uv: vec2<f32>,           // quad 局部坐标(-1..1)，即椭圆归一化坐标
     @location(2) opacity: f32,
 };
 
@@ -260,58 +288,74 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> VSO
     let z = -pcam.z;
     if (z < 0.05) { out.pos = vec4<f32>(2.,2.,2.,1.); return out; }
 
-    // 3D 协方差
+    // 3D 协方差（不再对各向异性做钳制：PlayCanvas 靠下面的长轴像素钳制来
+    // 防止病态高斯拖出毛刺，而不是改动 3D 形状本身）
     let s = vec3<f32>(g.sx, g.sy, g.sz) * U.scaleFactor;
     let R = quatToMat(vec4<f32>(g.qx,g.qy,g.qz,g.qw));
-    let S = mat3x3<f32>(s.x,0.,0., 0.,s.y,0., 0.,0.,s.z);
-    let M = R * S;
+    let M = mat3x3<f32>(s.x*R[0], s.y*R[1], s.z*R[2]);  // 每列 = scale·旋转基
     let Sigma = M * transpose(M);
 
-    // 投影雅可比
-    let fx = U.proj[0][0] * U.viewport.x * 0.5;
-    let fy = U.proj[1][1] * U.viewport.y * 0.5;
+    // 投影雅可比（EWA）—— 逐字照搬 PlayCanvas：focal = viewport.x · proj00，
+    // 注意【不乘 0.5】（PlayCanvas gsplatCommonVS:88268 就是这样），用 pcam.z
+    // 本身（负值）保证 J1/J2 符号自洽。
+    let focal = U.proj[0][0] * U.viewport.x;
+    let J1 = focal / pcam.z;
+    let J2 = -J1 / pcam.z * pcam.xy;
     let J = mat3x3<f32>(
-        fx/z, 0., 0.,
-        0., fy/z, 0.,
-        -fx*pcam.x/(z*z), -fy*pcam.y/(z*z), 0.);
+        J1, 0., 0.,
+        0., J1, 0.,
+        J2.x, J2.y, 0.);
     let W = mat3x3<f32>(U.view[0].xyz, U.view[1].xyz, U.view[2].xyz);
     let T = J * W;
     var cov = T * Sigma * transpose(T);
-    // 抗锯齿低通 + 不透明度补偿（mip-splatting）：加低通会让高斯变大、
-    // 若不补偿会发虚。按加低通前后行列式之比缩放不透明度，抵消变虚。
-    let det0 = max(cov[0][0]*cov[1][1] - cov[0][1]*cov[1][0], 1e-9);
-    let a = cov[0][0] + 0.3;
-    let b = cov[0][1];
-    let cc = cov[1][1] + 0.3;
-    let det1 = max(a*cc - b*b, 1e-9);
-    let opaComp = sqrt(det0 / det1);       // ≤1，抵消低通带来的发虚
 
-    let tr = a + cc; let det = det1;
-    let mid = 0.5*tr; let disc = sqrt(max(mid*mid-det, 0.0));
-    let l1 = mid+disc; let l2 = max(mid-disc, 0.0);
-    // 限制屏幕空间半径，抑制极端各向异性高斯退化成"针状毛刺"
-    let r1 = min(sqrt(l1), 512.0);
-    let r2 = min(sqrt(l2), 512.0);
-    let e1 = normalize(vec2<f32>(b, l1-a) + vec2<f32>(1e-6,0.0));
-    let e2 = vec2<f32>(-e1.y, e1.x);
-    let offset = (corner.x*e1*r1 + corner.y*e2*r2) * 3.0;
+    // 抗锯齿低通（可调，越小越锐）+ 不透明度补偿
+    let lp = U.lowpass;
+    let det0 = max(cov[0][0]*cov[1][1] - cov[0][1]*cov[1][0], 0.0);
+    let d1 = cov[0][0] + lp;
+    let offDiag = cov[0][1];
+    let d2c = cov[1][1] + lp;
+    let detBlur = max(d1*d2c - offDiag*offDiag, 1e-9);
+    let opaComp = sqrt(max(det0 / detBlur, 0.0));   // ≤1
 
+    // === PlayCanvas initCornerCov：2D 协方差特征值分解求椭圆长短轴 ===
+    let mid = 0.5 * (d1 + d2c);
+    let radius = length(vec2<f32>((d1 - d2c) * 0.5, offDiag));
+    let lambda1 = mid + radius;
+    let lambda2 = max(mid - radius, 0.1);
+    // 长轴用 vmin(屏幕尺寸)钳制，杜绝近处/病态高斯拖出细长毛刺
+    let vmin = min(1024.0, min(U.viewport.x, U.viewport.y));
+    let l1 = 2.0 * min(sqrt(2.0 * lambda1), vmin);   // 主轴像素半长(×2 覆盖到边)
+    let l2 = 2.0 * min(sqrt(2.0 * lambda2), vmin);
+    let diagVec = normalize(vec2<f32>(offDiag, lambda1 - d1));
+    let v1 = l1 * diagVec;                            // 长轴向量(像素)
+    let v2 = l2 * vec2<f32>(diagVec.y, -diagVec.x);   // 短轴向量(像素)
+    // quad 角点在椭圆主/次轴方向上展开
+    let offsetPix = corner.x * v1 + corner.y * v2;
+
+    // PlayCanvas: gl_Position = clip + (offsetPix · clip.w / viewport)。
+    // 注意是 1/viewport 而非 2/viewport —— l1/l2 里的 ×2 已含进像素半轴，
+    // 之前误用 viewport*0.5(=×2/viewport)把椭圆撑大一倍，正是"半透明拉丝"的根因。
     var clip = U.proj * vec4<f32>(pcam, 1.0);
-    clip = vec4<f32>(clip.xy + offset/(U.viewport*0.5)*clip.w, clip.z, clip.w);
+    clip = vec4<f32>(clip.xy + offsetPix / U.viewport * clip.w, clip.z, clip.w);
     out.pos = clip;
 
     let dir = normalize(center - U.camPos);
     out.color = evalSH(gi, dir, vec3<f32>(g.cr, g.cg, g.cb));
-    out.opacity = g.op * opaComp;
-    out.quad = corner * 3.0;
+    out.opacity = min(g.op * opaComp * U.opacityK, 1.0);
+    out.uv = corner;                     // quad 归一化坐标(-1..1)传给片元
     return out;
 }
 
 @fragment
 fn fs(in: VSOut) -> @location(0) vec4<f32> {
-    let d2 = dot(in.quad, in.quad);
-    if (d2 > 9.0) { discard; }
-    let alpha = in.opacity * exp(-0.5*d2);
+    // PlayCanvas gsplat_default：各向同性高斯衰减 normExp。
+    // A = |uv|²（uv 已沿椭圆长短轴归一化），A>1 丢弃 => 椭圆边界。
+    let A = dot(in.uv, in.uv);
+    if (A > 1.0) { discard; }
+    // normExp：把 [0,1] 的 A 映射成归一化的 exp(-4A)，边界平滑到 0
+    let EXP4 = exp(-4.0);
+    let alpha = ( (exp(A * -4.0) - EXP4) / (1.0 - EXP4) ) * min(in.opacity, 1.0);
     if (alpha < 0.004) { discard; }
     return vec4<f32>(max(in.color, vec3<f32>(0.0)) * alpha, alpha);
 }`;
@@ -387,13 +431,27 @@ function buildGPU(data) {
     gpu.keysBuf = device.createBuffer({ size: paddedN * 4, usage: GPUBufferUsage.STORAGE });
     gpu.orderBuf = device.createBuffer({ size: paddedN * 4, usage: GPUBufferUsage.STORAGE });
     // uniform
-    gpu.uniBuf = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }); // mat4*2+vec3+vec2+f32+i32 对齐到160
+    gpu.uniBuf = device.createBuffer({ size: 176, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }); // 见 render() 布局说明
     gpu.viewRow2Buf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     gpu.nBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(gpu.nBuf, 0, new Uint32Array([N, paddedN, 0, 0]));
 
     // ---- 渲染 pipeline ----
     const rmod = device.createShaderModule({ code: renderWGSL(data.shDirs) });
+    // 主动拉取 WGSL 编译信息：以前编译错误被静默吞掉，画面"看似没变化"其实是
+    // 着色器根本没更新/没编译成功。这里把 error 打到控制台并抛出到状态栏。
+    if (rmod.getCompilationInfo) {
+        rmod.getCompilationInfo().then(info => {
+            const errs = info.messages.filter(m => m.type === 'error');
+            if (errs.length) {
+                const txt = errs.map(m => `L${m.lineNum}:${m.linePos} ${m.message}`).join(' | ');
+                console.error('[gsViewer] WGSL 渲染着色器编译错误:', txt);
+                showError('WGSL 编译错误(渲染): ' + txt);
+            } else {
+                console.log('[gsViewer] WGSL 渲染着色器编译 OK');
+            }
+        });
+    }
     gpu.renderPipe = device.createRenderPipeline({
         layout: 'auto',
         vertex: { module: rmod, entryPoint: 'vs' },
@@ -490,10 +548,21 @@ function nextPow2(n) { let p = 1; while (p < n) p <<= 1; return p; }
 
 // ---------------------------------------------------------------------------
 // 轨迹球相机（四元数）
-function initCamera() {
+function initCamera(framing) {
     camQuat = quat.create();
     // 初始朝向：绕 X 轻微俯视
     quat.fromEuler(camQuat, -15, 30, 0);
+    // 依据点云包围盒自动取景（对齐 pcViewer：target=中心，dist≈半径×2.2）
+    if (framing && isFinite(framing.bbMin[0])) {
+        const c = [0, 0, 0], he = [0, 0, 0];
+        for (let i = 0; i < 3; i++) {
+            c[i] = (framing.bbMin[i] + framing.bbMax[i]) * 0.5;
+            he[i] = (framing.bbMax[i] - framing.bbMin[i]) * 0.5;
+        }
+        camTarget = c;
+        const radius = Math.hypot(he[0], he[1], he[2]);
+        camRadius = Math.max(radius * 2.2, 3);
+    }
 }
 function trackball(dx, dy) {
     const k = 0.4 * Math.PI / 180;
@@ -538,14 +607,17 @@ function render() {
     const proj = mat4.create();
     mat4.perspective(proj, 50 * Math.PI / 180, W / H, 0.1, 200.0);
 
-    // uniform：mat4 view(64) + mat4 proj(64) + camPos vec3(12,pad4) + viewport vec2(8) + scaleFactor(4) + shDegree i32(4)
-    const ub = new ArrayBuffer(160);
+    // uniform：view(64)+proj(64)+camPos(12,pad4)+viewport(8)+scaleFactor(4)
+    //   +shDegree(4)+lowpass(4)+opacityK(4) => 168，对齐到 176
+    const ub = new ArrayBuffer(176);
     const f = new Float32Array(ub); const iv = new Int32Array(ub);
     f.set(view, 0); f.set(proj, 16);
     f[32] = eye[0]; f[33] = eye[1]; f[34] = eye[2];   // camPos，35 pad
     f[36] = W; f[37] = H;                              // viewport
     f[38] = scaleFactor;
     iv[39] = shDegree;
+    f[40] = lowpass;                                   // 低通(锐度)
+    f[41] = opacityK;                                  // 不透明度增益
     device.queue.writeBuffer(gpu.uniBuf, 0, ub);
 
     // 深度 key：view 第3行 (m2,m6,m10,m14) 列主序索引 2,6,10,14
@@ -607,7 +679,7 @@ function render() {
         }
         lastFrameT = now;
         const el = document.querySelector('#status');
-        if (el) el.textContent = `${gpu.N.toLocaleString()} 高斯 · ${sortEnabled ? 'GPU排序' : '未排序⚠'} · SH${shDegree} · GPU ${ms.toFixed(1)}ms · ${fpsEMA.toFixed(0)} FPS · r=${camRadius.toFixed(1)}`;
+        if (el) el.textContent = `[v4] ${gpu.N.toLocaleString()} 高斯 · ${gl_canvasW()}px · ${sortEnabled ? 'GPU排序' : '未排序⚠'} · GPU ${ms.toFixed(1)}ms · ${fpsEMA.toFixed(0)} FPS · r=${camRadius.toFixed(1)}`;
     });
 
     // 拖动中持续渲染下一帧，使 FPS 反映真实交互帧率
@@ -640,6 +712,8 @@ function bindUI() {
     // 滑块只改渲染参数，不影响排序 -> 不置 sortDirty，复用缓存的 order
     bindSlider('#s-sh', '#v-sh', v => { shDegree = v; requestRender(); });
     bindSlider('#s-scale', '#v-scale', v => { scaleFactor = v / 100; requestRender(); }, v => (v / 100).toFixed(2));
+    bindSlider('#s-lowpass', '#v-lowpass', v => { lowpass = v / 100; requestRender(); }, v => (v / 100).toFixed(2));
+    bindSlider('#s-opak', '#v-opak', v => { opacityK = v / 100; requestRender(); }, v => (v / 100).toFixed(2));
 }
 function bindSlider(sel, valSel, cb, fmt) {
     const s = document.querySelector(sel), v = document.querySelector(valSel);

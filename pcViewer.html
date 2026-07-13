@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="utf-8">
+    <title>PlayCanvas 3DGS 对比 · F-16</title>
+    <style>
+        html, body { margin: 0; height: 100%; background: #05060a; color: #ddd; overflow: hidden;
+            font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+        .bar { padding: 8px 14px; font-size: 13px; background: #1a1a20; position: relative; z-index: 2; }
+        .bar b { color: #e67e22; }
+        .bar a { color: #4aa3df; }
+        #app { display: block; width: 100vw; height: calc(100vh - 38px); touch-action: none; }
+        #msg { position: fixed; left: 10px; bottom: 10px; max-width: 84vw; font-size: 12px;
+            color: #9fe8b0; font-family: Consolas, monospace; white-space: pre-wrap; z-index: 3; }
+        #err { color: #ff6b6b; }
+    </style>
+</head>
+<body>
+    <div class="bar">
+        <b>PlayCanvas 引擎渲染</b>（SOG 原生支持，对比标杆）· 左键拖动旋转 · 滚轮缩放 ·
+        模型 <a href="https://superspl.at/scene/e3ae0f24" target="_blank">Lockheed Martin F-16 AM</a> (CC-BY, Sai Kiran) ·
+        对比 <a href="gsViewer.html">我的 WebGPU 版</a>
+    </div>
+    <canvas id="app"></canvas>
+    <div id="msg">初始化中…</div>
+
+    <!-- import map：把裸模块名 playcanvas 映射到本地引擎文件 -->
+    <script type="importmap">
+    {
+        "imports": {
+            "playcanvas": "./public/playcanvas/playcanvas.mjs"
+        }
+    }
+    </script>
+    <script type="module" src="pcViewer.js"></script>
+</body>
+</html>

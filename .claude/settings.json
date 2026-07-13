@@ -50,7 +50,11 @@
       "Bash(node --check gsViewer.js)",
       "Bash(python verify_f16_sh.py)",
       "Bash(node -e *)",
-      "Bash(node --check \"/d/Github/WebGL/DreamCloudWalker.github.io/gsViewer.js\")"
+      "Bash(node --check \"/d/Github/WebGL/DreamCloudWalker.github.io/gsViewer.js\")",
+      "WebFetch(domain:developer.playcanvas.com)",
+      "WebFetch(domain:github.com)",
+      "WebFetch(domain:www.jsdelivr.com)",
+      "Bash(node --check \"/d/Github/WebGL/DreamCloudWalker.github.io/pcViewer.js\")"
     ]
   }
 }
