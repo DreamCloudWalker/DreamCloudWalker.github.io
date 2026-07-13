@@ -275,6 +275,9 @@
                 padding-left: 20px;
                 padding-right: 20px;
             }
+            div#id_nerf_demo, div#id_gs_demo {
+                display: none;
+            }
         </style>
         <script src="base/GLCanvas.js"></script>
         <script src="scene/SkyBoxModule.js"></script>
@@ -300,7 +303,7 @@
         <script src="scene/InfiniteTerrainModule.js"></script>
         <script src="scene/OctreeModule.js"></script>
         <script src="scene/AirCombatModule.js"></script>
-        <script src="learnOpenGLES.js"></script>
+        <script src="learnOpenGLES.js?v=nr2"></script>
     </head>
 
     <body onload="onSurfaceCreated('glcanvas');"
@@ -373,6 +376,12 @@
                                 <li><a href="#TOC4.2" onclick="switchDemo('Octree')" data-lang="octree_culling">八叉树视锥剔除</a></li>
                             </ul>
                         </li>
+                        <li data-lang="neural_rendering">神经渲染</li>
+                            <ul>
+                                <li><a href="#TOC4.3" onclick="switchDemo('NeRF')" data-lang="nerf">神经辐射场(NeRF)</a></li>
+                                <li><a href="#TOC4.4" onclick="switchDemo('GaussianSplat')" data-lang="gaussian_splat">高斯泼溅(3DGS)</a></li>
+                            </ul>
+                        </li>
                         <li data-lang="works">作品</li>
                             <ul>
                                 <li><a href="#TOC5.1" onclick="switchDemo('AirCombat')" data-lang="air_combat">空战模拟</a></li>
@@ -398,8 +407,16 @@
                 </aside>
 
                 <div class="main-content">
-                <div class="canvas-container">
+                <div class="canvas-container" id="id_canvas_container">
                     <canvas id="glcanvas" width="1440" height="720">Looks like your browser do not support WebGL!</canvas>
+                </div>
+                <!-- 神经渲染 demo 嵌入区：WebGL1 的 #glcanvas 无法再取 WebGL2/WebGPU 上下文，
+                     故渲染窗口改用 iframe 承载独立的 neuralRender(WebGL2)/gsViewer(WebGPU) 页面。
+                     iframe 以 ?embed=1 打开：目标页面只显示画布本身，标题/导读/控件均隐藏；
+                     控件改由下方主教程面板提供，通过 postMessage 驱动。 -->
+                <div class="canvas-container" id="id_embed_demo" style="display:none; padding:0; overflow:hidden;">
+                    <iframe id="id_embed_frame" title="神经渲染 Demo" scrolling="no"
+                            style="display:block; width:100%; height:560px; border:0; border-radius:6px; background:#05060a;"></iframe>
                 </div>
             <div id="id_shader">
                 <button style="display:block; width: var(--sidebar-width); height: 50px" onclick="updateBackgroundShader()" data-lang="compile_and_run_shader">编译并运行着色器&#13;&#10;(左窗口背景绘制为例)</button>
@@ -1380,6 +1397,61 @@ void main() {
             </div>
         </div>
         <div id="id_aircombat_blog"></div>
+        <div id="id_nerf_demo">
+            <div style="border: 1px solid #cccccc; padding: 8px 12px; display:flex; flex-wrap:wrap; align-items:center; gap:18px;">
+                <span style="display:flex; align-items:center; gap:6px;">
+                    <span data-lang="nerf_embed_l">位置编码频段 L</span>
+                    <input type="range" id="id_nerf_embed" min="0" max="6" step="1" value="6" style="width:120px;"
+                           oninput="document.getElementById('id_nerf_embed_v').textContent=this.value; postEmbed('nerf','embed',+this.value)"/>
+                    <span id="id_nerf_embed_v" style="width:1.5em;">6</span>
+                </span>
+                <span style="display:flex; align-items:center; gap:6px;">
+                    <span data-lang="nerf_samples">每条光线采样点数</span>
+                    <input type="range" id="id_nerf_samples" min="1" max="64" step="1" value="64" style="width:120px;"
+                           oninput="document.getElementById('id_nerf_samples_v').textContent=this.value; postEmbed('nerf','samples',+this.value)"/>
+                    <span id="id_nerf_samples_v" style="width:1.8em;">64</span>
+                </span>
+                <span style="display:flex; align-items:center; gap:8px;">
+                    <span data-lang="nerf_mode">渲染模式</span>
+                    <label><input type="radio" name="id_nerf_mode" value="0" checked onchange="postEmbed('nerf','mode',0)"/><span data-lang="nerf_mode_color">颜色</span></label>
+                    <label><input type="radio" name="id_nerf_mode" value="1" onchange="postEmbed('nerf','mode',1)"/><span data-lang="nerf_mode_depth">深度</span></label>
+                    <label><input type="radio" name="id_nerf_mode" value="2" onchange="postEmbed('nerf','mode',2)"/><span data-lang="nerf_mode_acc">累积密度</span></label>
+                </span>
+                <span style="font-size:smaller; color:#888; flex-basis:100%;" data-lang="nerf_hint">拖动旋转视角，滚轮缩放，Shift+单击画面上的物体可剖析该光线的密度/权重曲线。</span>
+            </div>
+        </div>
+        <div id="id_nerf_blog"></div>
+        <div id="id_gs_demo">
+            <div style="border: 1px solid #cccccc; padding: 8px 12px; display:flex; flex-wrap:wrap; align-items:center; gap:18px;">
+                <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" id="id_gs_sort" checked onchange="postEmbed('gs','sort',this.checked)"/><span data-lang="gs_sort">启用 GPU 双调排序（从远到近混合）</span></label>
+                <span style="display:flex; align-items:center; gap:6px;">
+                    <span data-lang="gs_sh">球谐阶数 SH</span>
+                    <input type="range" id="id_gs_sh" min="0" max="3" step="1" value="3" style="width:90px;"
+                           oninput="document.getElementById('id_gs_sh_v').textContent=this.value; postEmbed('gs','sh',+this.value)"/>
+                    <span id="id_gs_sh_v" style="width:1em;">3</span>
+                </span>
+                <span style="display:flex; align-items:center; gap:6px;">
+                    <span data-lang="gs_scale">高斯胖瘦</span>
+                    <input type="range" id="id_gs_scale" min="20" max="250" step="5" value="100" style="width:100px;"
+                           oninput="document.getElementById('id_gs_scale_v').textContent=(this.value/100).toFixed(2); postEmbed('gs','scale',+this.value)"/>
+                    <span id="id_gs_scale_v" style="width:2.4em;">1.00</span>
+                </span>
+                <span style="display:flex; align-items:center; gap:6px;">
+                    <span data-lang="gs_lowpass">低通(越小越锐)</span>
+                    <input type="range" id="id_gs_lowpass" min="0" max="60" step="1" value="30" style="width:100px;"
+                           oninput="document.getElementById('id_gs_lowpass_v').textContent=(this.value/100).toFixed(2); postEmbed('gs','lowpass',+this.value)"/>
+                    <span id="id_gs_lowpass_v" style="width:2.4em;">0.30</span>
+                </span>
+                <span style="display:flex; align-items:center; gap:6px;">
+                    <span data-lang="gs_opak">不透明度增益</span>
+                    <input type="range" id="id_gs_opak" min="100" max="300" step="5" value="100" style="width:100px;"
+                           oninput="document.getElementById('id_gs_opak_v').textContent=(this.value/100).toFixed(2); postEmbed('gs','opak',+this.value)"/>
+                    <span id="id_gs_opak_v" style="width:2.4em;">1.00</span>
+                </span>
+                <span style="font-size:smaller; color:#888; flex-basis:100%;" data-lang="gs_hint">需要 WebGPU（Chrome/Edge 113+）。拖动旋转，滚轮缩放。取消排序可见半透明穿帮。</span>
+            </div>
+        </div>
+        <div id="id_gs_blog"></div>
         <div id="id_yuv_video">
             <div>
                 <button style="display:block; width: 200px; height: 30px" onclick="updateYUVVideoShader()" data-lang="compile_and_run">编译并运行</button>

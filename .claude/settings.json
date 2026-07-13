@@ -54,7 +54,12 @@
       "WebFetch(domain:developer.playcanvas.com)",
       "WebFetch(domain:github.com)",
       "WebFetch(domain:www.jsdelivr.com)",
-      "Bash(node --check \"/d/Github/WebGL/DreamCloudWalker.github.io/pcViewer.js\")"
+      "Bash(node --check \"/d/Github/WebGL/DreamCloudWalker.github.io/pcViewer.js\")",
+      "Bash(echo \"---exit $?---\")",
+      "Bash(cp /tmp/nerf_embed.png \"D:/Debug/nerf_embed.png\" && echo \"copied\")"
+    ],
+    "additionalDirectories": [
+      "\\tmp"
     ]
   }
 }

@@ -80,6 +80,7 @@ async function main() {
 
     initCamera(framing);
     bindUI();
+    setupEmbed();
     requestRender();
 }
 
@@ -719,6 +720,31 @@ function bindSlider(sel, valSel, cb, fmt) {
     const s = document.querySelector(sel), v = document.querySelector(valSel);
     if (!s) return;
     s.addEventListener('input', () => { if (v) v.textContent = fmt ? fmt(s.value) : s.value; cb(+s.value); });
+}
+
+// embed 模式：被主教程页面用 iframe(?embed=1) 嵌入时，给 body 加 .embed 类隐藏
+// 标题/导读/控件，并监听父页面的控件消息——把值写进对应 input 后派发原生事件，
+// 从而复用 bindUI 已绑定的更新逻辑。
+function setupEmbed() {
+    const params = new URLSearchParams(location.search);
+    if (params.get('embed') !== '1') return;
+    document.body.classList.add('embed');
+
+    window.addEventListener('message', e => {
+        const d = e.data;
+        if (!d || !d.__embedCtrl || d.target !== 'gs') return;
+        if (d.key === 'sort') {
+            const c = document.querySelector('#c-sort');
+            if (c) { c.checked = !!d.value; c.dispatchEvent(new Event('change', { bubbles: true })); }
+        } else {
+            const map = { sh: '#s-sh', scale: '#s-scale', lowpass: '#s-lowpass', opak: '#s-opak' };
+            const sel = map[d.key];
+            if (sel) {
+                const el = document.querySelector(sel);
+                if (el) { el.value = d.value; el.dispatchEvent(new Event('input', { bubbles: true })); }
+            }
+        }
+    });
 }
 
 window.addEventListener('load', main);

@@ -44,9 +44,23 @@
         .warn { background: #fff8e1; border: 1px solid #ffe082; border-radius: 6px;
                 padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: #6d4c00; }
         a { color: #2980b9; }
+
+        /* embed 模式：被主教程页面用 iframe(?embed=1) 嵌入时，只保留画布与状态行，
+           隐藏标题、导读、警告、控件面板（控件改由主页面提供，经 postMessage 驱动）。 */
+        body.embed { padding: 12px; background: #05060a; }
+        body.embed h1, body.embed .sub, body.embed .warn,
+        body.embed .primer, body.embed .panel { display: none !important; }
+        body.embed #status { color: #7fdcc0; }
     </style>
 </head>
 <body>
+    <script>
+        // embed 模式：被主教程页面用 iframe(?embed=1) 嵌入时立刻隐藏标题/导读/控件，
+        // 只留画布。放在 body 最前同步执行，与 WebGPU 初始化/load 事件/主 JS 解耦。
+        if (new URLSearchParams(location.search).get('embed') === '1') {
+            document.body.classList.add('embed');
+        }
+    </script>
     <h1>WebGPU 高斯泼溅查看器 <span class="tag">WebGPU</span></h1>
     <div class="sub">加载真实训练的 3DGS 模型（47 万高斯）· GPU 排序 · 完整球谐 · 拖动旋转 / 滚轮缩放</div>
 

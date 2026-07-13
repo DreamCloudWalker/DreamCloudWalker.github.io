@@ -310,6 +310,8 @@ var mUIEnvMap = null;
 var mUILOD = null;
 var mUIOctree = null;
 var mUIAirCombat = null;
+var mUINeRF = null;
+var mUIGaussianSplat = null;
 var mUILensFlare = null;
 // language
 var language_pack = {
@@ -2236,6 +2238,16 @@ function handleMouseMove(event) {
     requestRender();
 }
 
+// 向神经渲染 iframe（neuralRender/gsViewer 的 embed 模式）发送控件变更。
+// iframe 内的消息监听会把值写进对应 input 并派发 'input'/'change'，
+// 从而复用页面已有的 bindUI 逻辑，无需重复实现渲染参数更新。
+function postEmbed(target, key, value) {
+    var frame = document.getElementById('id_embed_frame');
+    if (frame && frame.contentWindow) {
+        frame.contentWindow.postMessage({ __embedCtrl: true, target: target, key: key, value: value }, '*');
+    }
+}
+
 function switchDemo(demoId) {
     var gl = mGLCanvas.getGL();
     App.Video.pauseVideo();
@@ -2376,6 +2388,19 @@ function switchDemo(demoId) {
     document.getElementById("id_yuv_video").style.display = 'none';
     document.getElementById("id_normal_mapping").style.display = 'none';
     document.getElementById("id_conclusion").style.display = 'none';
+
+    // 默认恢复主 WebGL 画布、卸载神经渲染 iframe（清空 src 释放其 GPU 上下文）。
+    // 进入 NeRF / GaussianSplat 时会在各自 case 里反向切换。
+    var _embed = document.getElementById("id_embed_demo");
+    var _embedFrame = document.getElementById("id_embed_frame");
+    var _canvasBox = document.getElementById("id_canvas_container");
+    if (_embed) _embed.style.display = 'none';
+    if (_embedFrame && _embedFrame.getAttribute('src')) _embedFrame.removeAttribute('src');
+    if (_canvasBox) _canvasBox.style.display = '';
+    document.getElementById("id_nerf_demo").style.display = 'none';
+    document.getElementById("id_gs_demo").style.display = 'none';
+    document.getElementById("id_nerf_blog").style.display = 'none';
+    document.getElementById("id_gs_blog").style.display = 'none';
 
     // 统一复位模型/视图/投影矩阵到默认状态，保证每次进入任意 demo 都从「首次进入」的
     // 初始位姿开始。之前 CobraManeuvre 等 demo 会遗留相机位姿与 mCobra*Offset 偏移，
@@ -2526,6 +2551,44 @@ function switchDemo(demoId) {
                 mUIAirCombat.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
             }
             mUIAirCombat.style.display = 'block';
+            break;
+        case 'NeRF':
+        case 'GaussianSplat':
+            // WebGL1 的 #glcanvas 无法再取 WebGL2/WebGPU 上下文：隐藏主画布，用 iframe
+            // 以 embed 模式加载独立页面（只显示画布，标题/控件都隐藏）。控件由下方主教程
+            // 面板提供，通过 postEmbed() -> postMessage 驱动 iframe 内已有的 UI 逻辑。
+            if (_canvasBox) _canvasBox.style.display = 'none';
+            if (_embed) _embed.style.display = '';
+            // 带时间戳强制绕开浏览器对 iframe 页面的缓存，确保 embed 模式的最新 HTML/JS 生效
+            var _bust = '&t=' + Date.now();
+            if (demoId === 'NeRF') {
+                // NeRF embed 里画布(512)下方还有光线剖析图(384×200)与状态行，需更高
+                if (_embedFrame) { _embedFrame.style.height = '820px'; _embedFrame.src = 'neuralRender.html?embed=1' + _bust; }
+                document.getElementById("id_nerf_demo").style.display = 'flex';
+                if (null == mUINeRF) {
+                    mUINeRF = document.getElementById("id_nerf_blog");
+                    var mr = new XMLHttpRequest();
+                    mr.open('get', './blog/neuralRender.md', false);
+                    mr.send();
+                    if (mr.status === 200 && mr.responseText) {
+                        mUINeRF.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                    }
+                }
+                if (mUINeRF) mUINeRF.style.display = 'block';
+            } else {
+                if (_embedFrame) { _embedFrame.style.height = '560px'; _embedFrame.src = 'gsViewer.html?embed=1' + _bust; }
+                document.getElementById("id_gs_demo").style.display = 'flex';
+                if (null == mUIGaussianSplat) {
+                    mUIGaussianSplat = document.getElementById("id_gs_blog");
+                    var mr = new XMLHttpRequest();
+                    mr.open('get', './blog/gsViewerDebug.md', false);
+                    mr.send();
+                    if (mr.status === 200 && mr.responseText) {
+                        mUIGaussianSplat.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                    }
+                }
+                if (mUIGaussianSplat) mUIGaussianSplat.style.display = 'block';
+            }
             break;
         case 'Shader':
             resumeMVPMatrix(false);

@@ -51,9 +51,26 @@
         .primer th, .primer td { border: 1px solid #e0e0e0; padding: 6px 10px; text-align: left; }
         .primer th { background: #f7f7f7; }
         .primer .k { color: #c0392b; font-weight: 600; }
+
+        /* embed 模式：被主教程页面用 iframe(?embed=1) 嵌入时，只保留画布与剖析图，
+           隐藏标题、导读、控件面板（控件改由主页面提供，经 postMessage 驱动）。 */
+        body.embed { padding: 12px; background: #05060a; }
+        body.embed h1, body.embed .sub, body.embed .primer,
+        body.embed .panel, body.embed .hint { display: none !important; }
+        body.embed .layout { gap: 12px; }
+        body.embed #status { color: #7fdcc0; }
+        body.embed #glcanvas { width: 512px; height: 512px; }
     </style>
 </head>
 <body>
+    <script>
+        // embed 模式：被主教程页面用 iframe(?embed=1) 嵌入时立刻隐藏标题/导读/控件，
+        // 只留画布。放在 body 最前的内联脚本里同步执行，与权重加载/load 事件/主 JS 解耦，
+        // 避免主 JS 未跑到给 body 加类之前导读文字先露出把画布挤走。
+        if (new URLSearchParams(location.search).get('embed') === '1') {
+            document.body.classList.add('embed');
+        }
+    </script>
     <h1>神经渲染：tiny-NeRF 前向推理 <span class="tag">WebGL2</span></h1>
     <div class="sub">拖动旋转视角 · 滚轮缩放 · <b>Shift+单击</b>剖析任一像素的光线 · 全程在 shader 里跑神经网络</div>
 

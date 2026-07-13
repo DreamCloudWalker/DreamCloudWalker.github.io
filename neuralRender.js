@@ -41,6 +41,10 @@ let frameStart = 0;        // 整帧起始时间（统计用）
 
 // ---------------------------------------------------------------------------
 async function main() {
+    // embed 模式尽早生效：必须在任何 await（权重加载）之前给 body 加 .embed 类，
+    // 否则加载期间整页导读文字会露出、把画布挤走。
+    setupEmbed();
+
     const canvas = document.querySelector('#glcanvas');
     // preserveDrawingBuffer: 让逐条带渲染的结果跨多个动画帧累积不被清空
     gl = canvas.getContext('webgl2', { antialias: false, preserveDrawingBuffer: true });
@@ -78,6 +82,36 @@ async function main() {
     canvas.width = INTERNAL_SIZE;
     canvas.height = INTERNAL_SIZE;
     startRender();
+}
+
+// embed 模式：被主教程页面用 iframe(?embed=1) 嵌入时，给 body 加 .embed 类隐藏
+// 标题/导读/控件，并监听父页面的控件消息——把值写进对应 input 后派发原生事件，
+// 从而复用 bindUI 已绑定的更新逻辑，无需另写一套参数更新代码。
+function setupEmbed() {
+    const params = new URLSearchParams(location.search);
+    if (params.get('embed') !== '1') return;
+    document.body.classList.add('embed');
+
+    window.addEventListener('message', e => {
+        const d = e.data;
+        if (!d || !d.__embedCtrl || d.target !== 'nerf') return;
+        if (d.key === 'embed') {
+            setRange('#s-embed', d.value);
+        } else if (d.key === 'samples') {
+            setRange('#s-samples', d.value);
+        } else if (d.key === 'mode') {
+            const r = document.querySelector(`input[name="mode"][value="${d.value}"]`);
+            if (r) { r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); }
+        }
+    });
+}
+
+// 设置滑块值并触发 input 事件（复用 bindUI 里的回调）
+function setRange(sel, value) {
+    const el = document.querySelector(sel);
+    if (!el) return;
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 function showError(msg) {
