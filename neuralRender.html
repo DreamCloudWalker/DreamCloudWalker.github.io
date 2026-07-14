@@ -110,7 +110,7 @@
         <table>
             <tr><th>关键词</th><th>0 基础理解</th></tr>
             <tr><td class="k">MLP / 神经网络</td><td>一个能"记住"场景的数学函数：输入一个 3D 坐标，输出颜色和密度</td></tr>
-            <tr><td class="k">密度 σ</td><td>这个点"有多少东西"。σ 大 = 实心/表面，σ ≈ 0 = 空气</td></tr>
+            <tr><td class="k">密度 σ</td><td>这个点"有多少东西"。σ > 0 = 实心/表面，σ ≈ 0 = 空气</td></tr>
             <tr><td class="k">位置编码</td><td>把坐标"放大细节"的技巧。没有它，网络只能画出模糊团块（控件①可亲手验证）</td></tr>
             <tr><td class="k">体渲染</td><td>把一条光线上所有采样点的颜色，按密度加权混合成一个像素颜色</td></tr>
             <tr><td class="k">新视角合成</td><td>用训练时没见过的角度看场景——神经渲染的核心能力</td></tr>
@@ -193,6 +193,6 @@
     </div>
 
     <script src="public/gl-matrix.js"></script>
-    <script src="neuralRender.js"></script>
+    <script src="neuralRender.js?v=20260713"></script>
 </body>
 </html>

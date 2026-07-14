@@ -2571,7 +2571,7 @@ function switchDemo(demoId) {
                     mr.open('get', './blog/neuralRender.md', false);
                     mr.send();
                     if (mr.status === 200 && mr.responseText) {
-                        mUINeRF.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                        mUINeRF.innerHTML = new showdown.Converter({ tables: true }).makeHtml(mr.responseText);
                     }
                 }
                 if (mUINeRF) mUINeRF.style.display = 'block';
@@ -2581,10 +2581,10 @@ function switchDemo(demoId) {
                 if (null == mUIGaussianSplat) {
                     mUIGaussianSplat = document.getElementById("id_gs_blog");
                     var mr = new XMLHttpRequest();
-                    mr.open('get', './blog/gsViewerDebug.md', false);
+                    mr.open('get', './blog/gaussianSplat.md', false);
                     mr.send();
                     if (mr.status === 200 && mr.responseText) {
-                        mUIGaussianSplat.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                        mUIGaussianSplat.innerHTML = new showdown.Converter({ tables: true }).makeHtml(mr.responseText);
                     }
                 }
                 if (mUIGaussianSplat) mUIGaussianSplat.style.display = 'block';

@@ -56,7 +56,16 @@
       "WebFetch(domain:www.jsdelivr.com)",
       "Bash(node --check \"/d/Github/WebGL/DreamCloudWalker.github.io/pcViewer.js\")",
       "Bash(echo \"---exit $?---\")",
-      "Bash(cp /tmp/nerf_embed.png \"D:/Debug/nerf_embed.png\" && echo \"copied\")"
+      "Bash(cp /tmp/nerf_embed.png \"D:/Debug/nerf_embed.png\" && echo \"copied\")",
+      "WebFetch(domain:zhuanlan.zhihu.com)",
+      "Bash(node -e \"console.log\\(require\\('puppeteer/package.json'\\).version\\)\")",
+      "Bash(npx --no-install playwright --version)",
+      "Bash(which chrome *)",
+      "Read(//c/Program Files \\\\\\(x86\\\\\\)/Microsoft/Edge/Application/**)",
+      "Bash(cp /tmp/nerf_shot.png \"d:/Github/WebGL/DreamCloudWalker.github.io/_nerf_shot.png\" && echo copied)",
+      "Bash(curl -s http://localhost:8123/neuralRender.html)",
+      "Bash(curl -s http://localhost:8123/gsViewer.html)",
+      "Bash(pkill -f \"http.server 8123\")"
     ],
     "additionalDirectories": [
       "\\tmp"

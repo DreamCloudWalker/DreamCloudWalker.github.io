@@ -278,6 +278,25 @@
             div#id_nerf_demo, div#id_gs_demo {
                 display: none;
             }
+            /* showdown 渲染出的表格默认是"裸"的(无边框线)，为 blog 正文里的表格补上边框/分隔线 */
+            .main-content table {
+                border-collapse: collapse;
+                margin: 12px 0;
+                font-size: 14px;
+            }
+            .main-content th,
+            .main-content td {
+                border: 1px solid #ccc;
+                padding: 6px 12px;
+                text-align: left;
+            }
+            .main-content th {
+                background: #f5f5f5;
+                font-weight: 600;
+            }
+            .main-content tr:nth-child(even) td {
+                background: #fafafa;
+            }
         </style>
         <script src="base/GLCanvas.js"></script>
         <script src="scene/SkyBoxModule.js"></script>
@@ -303,7 +322,7 @@
         <script src="scene/InfiniteTerrainModule.js"></script>
         <script src="scene/OctreeModule.js"></script>
         <script src="scene/AirCombatModule.js"></script>
-        <script src="learnOpenGLES.js?v=nr2"></script>
+        <script src="learnOpenGLES.js?v=nr4"></script>
     </head>
 
     <body onload="onSurfaceCreated('glcanvas');"
