@@ -164,6 +164,8 @@ var mNeedDrawNormalMap = false;
 var mNeedDrawParallax = false;
 var mNeedDrawPOM = false;
 var mNeedDrawPBRSphere = false;
+var mNeedDrawVolume = false;
+var mNeedDrawRayTracing = false;
 var mNeedDrawFractal = false;
 var mNeedDrawGeomShader = false;
 var mNeedDrawTessellation = false;
@@ -303,6 +305,8 @@ var mUIFresnel = null;
 var mUIParallax = null;
 var mUIPOM = null;
 var mUIPBRSphere = null;
+var mUIVolume = null;
+var mUIRayTracing = null;
 var mUIFractal = null;
 var mUIGeomShader = null;
 var mUITessellation = null;
@@ -413,6 +417,8 @@ class GLScene extends GLCanvas {
         App.Parallax.init(gl);
         App.POM.init(gl);
         App.PBRSphere.init(gl);
+        App.Volume.init(gl);
+        App.RayTracing.init(gl);
         App.Fractal.init(gl);
         App.GeometryShader.init(gl);
         App.Tessellation.init(gl);
@@ -2264,6 +2270,8 @@ function switchDemo(demoId) {
     mNeedDrawParallax = false;
     mNeedDrawPOM = false;
     mNeedDrawPBRSphere = false;
+    mNeedDrawVolume = false;
+    mNeedDrawRayTracing = false;
     mNeedDrawFractal = false;
     mNeedDrawGeomShader = false;
     mNeedDrawTessellation = false;
@@ -2301,6 +2309,8 @@ function switchDemo(demoId) {
     document.getElementById("id_parallax_demo").style.display = 'none';
     document.getElementById("id_pom_demo").style.display = 'none';
     document.getElementById("id_pbr_sphere_demo").style.display = 'none';
+    document.getElementById("id_volume_demo").style.display = 'none';
+    document.getElementById("id_rt_demo").style.display = 'none';
     document.getElementById("id_fractal_demo").style.display = 'none';
     document.getElementById("id_geomshader_demo").style.display = 'none';
     document.getElementById("id_tessellation_demo").style.display = 'none';
@@ -2337,6 +2347,12 @@ function switchDemo(demoId) {
     }
     if (null != mUIPBRSphere) {
         mUIPBRSphere.style.display = 'none';
+    }
+    if (null != mUIVolume) {
+        mUIVolume.style.display = 'none';
+    }
+    if (null != mUIRayTracing) {
+        mUIRayTracing.style.display = 'none';
     }
     if (null != mUIFractal) {
         mUIFractal.style.display = 'none';
@@ -2486,6 +2502,34 @@ function switchDemo(demoId) {
                 mUIPBRSphere.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
             }
             mUIPBRSphere.style.display = 'block';
+            break;
+        case 'Volume':
+            resumeMVPMatrix(false);
+            mNeedDrawVolume = true;
+            document.getElementById("id_volume_demo").style.display = 'flex';
+            updateVolumeOptions();
+            if (null == mUIVolume) {
+                mUIVolume = document.getElementById("id_volume_blog");
+                var mr = new XMLHttpRequest();
+                mr.open('get', './blog/volume.md', false);
+                mr.send();
+                mUIVolume.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+            }
+            mUIVolume.style.display = 'block';
+            break;
+        case 'RayTracing':
+            resumeMVPMatrix(false);
+            mNeedDrawRayTracing = true;
+            document.getElementById("id_rt_demo").style.display = 'flex';
+            updateRayTracingOptions();
+            if (null == mUIRayTracing) {
+                mUIRayTracing = document.getElementById("id_rt_blog");
+                var mr = new XMLHttpRequest();
+                mr.open('get', './blog/rayTracing.md', false);
+                mr.send();
+                mUIRayTracing.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+            }
+            mUIRayTracing.style.display = 'block';
             break;
         case 'LOD':
             // 第一人称贴地视角：相机略微下俯走在地形上，WASD 前后左右移动。
@@ -3917,6 +3961,12 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
     }
     if (mNeedDrawPBRSphere) {
         App.PBRSphere.draw(gl, false);
+    }
+    if (mNeedDrawVolume) {
+        App.Volume.draw(gl, false);
+    }
+    if (mNeedDrawRayTracing) {
+        App.RayTracing.draw(gl, false);
     }
     if (mNeedDrawLensFlare)
         App.LensFlare.draw(gl);

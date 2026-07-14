@@ -65,7 +65,9 @@
       "Bash(cp /tmp/nerf_shot.png \"d:/Github/WebGL/DreamCloudWalker.github.io/_nerf_shot.png\" && echo copied)",
       "Bash(curl -s http://localhost:8123/neuralRender.html)",
       "Bash(curl -s http://localhost:8123/gsViewer.html)",
-      "Bash(pkill -f \"http.server 8123\")"
+      "Bash(pkill -f \"http.server 8123\")",
+      "Bash(node --check scene/VolumeModule.js)",
+      "Bash(node --check scene/RayTracingModule.js)"
     ],
     "additionalDirectories": [
       "\\tmp"
