@@ -19,7 +19,7 @@ App.Volume = (function () {
     var _quadBuffer = null;
 
     // 默认参数
-    var _steps = 64;          // 主光线步进采样数
+    var _steps = 48;          // 主光线步进采样数（原 64，降点数提速；分层明显时可调高）
     var _density = 1.6;       // 密度倍数（传递函数增益）
     var _absorption = 1.2;    // 吸收系数（Beer-Lambert 指数里的比例）
     var _lighting = true;     // 是否做朝光源的自阴影单次散射
@@ -81,8 +81,21 @@ App.Volume = (function () {
                 return mix(nxy0, nxy1, f.z);
             }
             float fbm(vec3 p) {
+                // 4 个八度（原 5 个）。每减一个八度就省掉一整层 valueNoise(8 次 hash)，
+                // 而最高频那层对云的整体形态贡献很小，肉眼几乎无差别，却是逐像素×逐步的热点。
                 float sum = 0.0, amp = 0.5, freq = 1.0;
-                for (int i = 0; i < 5; i++) {
+                for (int i = 0; i < 4; i++) {
+                    sum += amp * valueNoise(p * freq);
+                    freq *= 2.0;
+                    amp *= 0.5;
+                }
+                return sum;
+            }
+            // 廉价版密度：只用 2 个八度，专给"朝光源的自阴影"用。
+            // 阴影只需要粗略的遮挡量，没必要跑完整 4 八度 fbm，这里是每步再×4 的双重热点。
+            float fbmCheap(vec3 p) {
+                float sum = 0.0, amp = 0.5, freq = 1.0;
+                for (int i = 0; i < 2; i++) {
                     sum += amp * valueNoise(p * freq);
                     freq *= 2.0;
                     amp *= 0.5;
@@ -97,6 +110,16 @@ App.Volume = (function () {
                 float edge = smoothstep(BOUND_R, BOUND_R * 0.4, r);   // 中心浓、边缘淡
                 float d = fbm(p * 1.6 + vec3(0.0, 0.15, 0.0));
                 d = max(d - 0.35, 0.0);                               // 抬高阈值，抠出团块
+                return d * edge * uDensity;
+            }
+
+            // 廉价密度：给自阴影用（2 八度）。形态与 densityAt 一致，只是少几层高频。
+            float densityCheap(vec3 p) {
+                float r = length(p);
+                if (r > BOUND_R) return 0.0;
+                float edge = smoothstep(BOUND_R, BOUND_R * 0.4, r);
+                float d = fbmCheap(p * 1.6 + vec3(0.0, 0.15, 0.0));
+                d = max(d - 0.35, 0.0);
                 return d * edge * uDensity;
             }
 
@@ -141,11 +164,12 @@ App.Volume = (function () {
                         float light = 1.0;
                         if (uLighting) {
                             // 朝光源发短光线，累积遮挡密度 → 到达此点的光量（自阴影）
+                            // 用廉价 2 八度密度 + 3 步（原 4 步完整密度），这是每步再×N 的双重热点。
                             float shadow = 0.0;
-                            float ls = BOUND_R * 0.5 / 4.0;
-                            for (int j = 1; j <= 4; j++) {
+                            float ls = BOUND_R * 0.5 / 3.0;
+                            for (int j = 1; j <= 3; j++) {
                                 vec3 sp = pos + uLightDir * ls * float(j);
-                                shadow += densityAt(sp);
+                                shadow += densityCheap(sp);
                             }
                             light = exp(-shadow * uAbsorption * ls);
                         }

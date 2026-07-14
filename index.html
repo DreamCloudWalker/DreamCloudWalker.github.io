@@ -315,7 +315,7 @@
         <script src="scene/ParallaxModule.js"></script>
         <script src="scene/POMModule.js"></script>
         <script src="scene/PBRSphereModule.js"></script>
-        <script src="scene/VolumeModule.js"></script>
+        <script src="scene/VolumeModule.js?v=vol2"></script>
         <script src="scene/RayTracingModule.js"></script>
         <script src="scene/FractalModule.js"></script>
         <script src="scene/GeometryShaderModule.js"></script>
@@ -1391,8 +1391,8 @@ void main() {
             <h4 style="width: var(--sidebar-width); background: #ffffff" data-lang="volume_rendering">体渲染</h4>
             <div style="border: 1px solid #cccccc; width: 24em; margin: 1px;">
                 <span data-lang="volume_steps">步进采样数 Steps</span><br/>
-                <input id="id_volume_steps" style="width: 180px;" type="range" value="64" min="4" max="192" step="1" oninput="updateVolumeOptions()"/>
-                <label id="label_volume_steps">64</label><br>
+                <input id="id_volume_steps" style="width: 180px;" type="range" value="48" min="4" max="192" step="1" oninput="updateVolumeOptions()"/>
+                <label id="label_volume_steps">48</label><br>
                 <span style="font-size:smaller; color:#888">太少会看到明显的分层切片</span>
             </div>
             <div style="border: 1px solid #cccccc; width: 24em; margin: 1px;">
