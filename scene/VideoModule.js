@@ -208,7 +208,10 @@ App.Video = (function () {
             if (!_copyVideo || !_video || !_texture) return;
             const level = 0;
             gl.bindTexture(gl.TEXTURE_2D, _texture);
+            // <video> 像素行自上而下，而 WebGL 纹理原点在左下角，上传时翻转 Y 轴纠正倒置
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
             gl.texImage2D(gl.TEXTURE_2D, level, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, _video);
+            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         },
         draw: function (gl, now, deltaTime, isGodView) {
             if (!_program || !_planeBuffer) return;

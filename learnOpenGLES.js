@@ -220,6 +220,17 @@ var mCameraPanY = 0.0;
 var mCameraPanZ = 0.0;
 var mKeysDown = {};            // 当前按住的 WASD/QE 键集合（keydown/keyup 维护）
 const CAMERA_PAN_SPEED = 6.0;  // 平移速度（世界单位/秒）
+
+// ── 调试模式（按 G 切换）──
+// 开启后：左右两个窗口的飞机在实体面之上叠加三角形线框（类似《LOD层次细节》Demo），
+// 并在左窗口左上角显示 FPS / 帧耗时 / JS 堆内存的实时统计面板（类似 three.js Stats）。
+var mDebugWireframe = false;       // 调试线框 + 统计面板总开关
+var mWireframeProgram = null;      // 纯色线框着色器（aPosition + uMVPMatrix + uColor）
+var mStatsPanel = null;            // 统计面板 DOM（首次开启时创建）
+var mStatsFrames = 0;              // 采样窗口内累计帧数
+var mStatsAccumMs = 0;             // 采样窗口内累计 CPU 帧耗时(ms)
+var mStatsLastSample = 0;          // 上次刷新面板的时间戳(ms)
+var mStatsFrameStart = 0;          // 当前帧 CPU 起始时间戳(ms)
 // projection
 var mHalfFov = HALF_FOV;
 var mNear = FRUSTOM_NEAR;
@@ -430,6 +441,7 @@ class GLScene extends GLCanvas {
         updateYUVVideoShader();
         initPBRLightingShader();
         mBasicProgram = initBasicShader(gl);
+        mWireframeProgram = initWireframeShader(gl);
         mBasicTexProgram = initBasicTexShader(gl);
         mDiffuseLightingProgram = initDiffuseLightingShader(gl);
         mPhongLightProgram = initPhongTexturedShader(gl);
@@ -529,8 +541,14 @@ class GLScene extends GLCanvas {
             requestRender();   // 飞行持续进行，保持连续渲染
         }
 
-        // draw scene
+        // draw scene（调试模式下测量 CPU 帧耗时，供统计面板显示）
+        var _t0 = (typeof performance !== 'undefined') ? performance.now() : Date.now();
         drawScene(gl, mBasicProgram, mBasicTexProgram, mDiffuseLightingProgram, now, deltaTime);
+        if (mDebugWireframe) {
+            var _t1 = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+            updateStatsPanel(_t1 - _t0);
+            requestRender();   // 调试模式：保持连续渲染，让 FPS/耗时统计实时刷新
+        }
 
         // WASD 相机平移：按住时每帧推进，持续渲染
         if (updateCameraPan(deltaTime)) {
@@ -595,6 +613,66 @@ function requestRender() {
     }
 }
 
+// ── 调试统计面板（类似 three.js Stats）──
+// 显示在左窗口左上角：FPS、CPU 帧耗时(ms)、JS 堆内存(MB)。
+// 面板首次开启时创建并插入左画布容器（相对定位），关闭时隐藏。
+function ensureStatsPanel() {
+    if (mStatsPanel) return mStatsPanel;
+    var container = document.getElementById('id_canvas_container');
+    if (!container) return null;
+    var panel = document.createElement('div');
+    panel.id = 'id_debug_stats';
+    // 定位到左窗口左上角（画布左半屏是主相机视口）。容器 padding 约 16/20px，稍作内缩。
+    panel.style.cssText =
+        'position:absolute; left:24px; top:24px; z-index:10; pointer-events:none;' +
+        'font-family:Consolas,monospace; font-size:12px; line-height:1.5;' +
+        'color:#0ff; background:rgba(0,0,0,0.55); padding:6px 9px; border-radius:4px;' +
+        'white-space:pre; text-shadow:0 0 2px rgba(0,0,0,0.8);';
+    panel.textContent = 'FPS --\nCPU -- ms\nMEM -- MB';
+    container.appendChild(panel);
+    mStatsPanel = panel;
+    return panel;
+}
+
+function updateStatsPanelVisibility() {
+    if (mDebugWireframe) {
+        var p = ensureStatsPanel();
+        if (p) p.style.display = 'block';
+        // 复位采样窗口，避免用旧数据算出异常 FPS
+        mStatsFrames = 0;
+        mStatsAccumMs = 0;
+        mStatsLastSample = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+    } else if (mStatsPanel) {
+        mStatsPanel.style.display = 'none';
+    }
+}
+
+// 每帧调用：累计帧数与 CPU 耗时，约每 0.5s 刷新一次面板文本。
+// frameMs = 本帧 drawScene 的 CPU 墙钟耗时（在 onDrawFrame 里测量）。
+function updateStatsPanel(frameMs) {
+    if (!mDebugWireframe || !mStatsPanel) return;
+    var now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+    mStatsFrames++;
+    mStatsAccumMs += frameMs;
+    var elapsed = now - mStatsLastSample;
+    if (elapsed >= 500) {
+        var fps = mStatsFrames * 1000 / elapsed;
+        var cpu = mStatsAccumMs / mStatsFrames;
+        var memStr = 'n/a';
+        // JS 堆内存：仅 Chromium 系提供 performance.memory（非标准）。
+        if (typeof performance !== 'undefined' && performance.memory) {
+            memStr = (performance.memory.usedJSHeapSize / 1048576).toFixed(1);
+        }
+        mStatsPanel.textContent =
+            'FPS ' + fps.toFixed(0) +
+            '\nCPU ' + cpu.toFixed(1) + ' ms' +
+            '\nMEM ' + memStr + ' MB';
+        mStatsFrames = 0;
+        mStatsAccumMs = 0;
+        mStatsLastSample = now;
+    }
+}
+
 function onSurfaceCreated(id) {
     mGLView = document.getElementById(id);
     mGLCanvas = new GLScene(mGLView);
@@ -638,6 +716,14 @@ function _isTypingTarget(event) {
 function onKeyDown(event) {
     if (_isTypingTarget(event)) return;   // 焦点在输入框时不抢按键，让用户能输入 wasdqe
     var k = (event.key || '').toLowerCase();
+    // G 键：切换调试模式（飞机线框叠加 + 左窗口统计面板）。全局有效，与具体 demo 无关。
+    if (k === 'g') {
+        mDebugWireframe = !mDebugWireframe;
+        updateStatsPanelVisibility();
+        requestRender();   // 立即重绘一帧应用/移除线框
+        if (event.preventDefault) event.preventDefault();
+        return;
+    }
     // 空战 demo：WASDQE 交给飞行控制，不做相机平移
     if (mNeedDrawAirCombat && App.AirCombat.onKey(k, true)) {
         requestRender();
@@ -830,6 +916,71 @@ function initBasicShader(gl) {
     };
 
     return programInfo;
+}
+
+// 调试线框着色器：只取顶点位置，输出统一颜色（uColor）。
+// 用于按 G 开启调试模式时，在飞机实体面之上叠加三角形线框。
+function initWireframeShader(gl) {
+    const vsSource = `
+        attribute vec4 aPosition;
+        uniform mat4 uMVPMatrix;
+        void main() {
+            gl_Position = uMVPMatrix * aPosition;
+        }
+    `;
+    const fsSource = `
+        precision mediump float;
+        uniform vec4 uColor;
+        void main() {
+            gl_FragColor = uColor;
+        }
+    `;
+    const vertexShader = loadShader(gl, gl.VERTEX_SHADER, vsSource);
+    const fragmentShader = loadShader(gl, gl.FRAGMENT_SHADER, fsSource);
+    const shaderProgram = gl.createProgram();
+    gl.attachShader(shaderProgram, vertexShader);
+    gl.attachShader(shaderProgram, fragmentShader);
+    gl.linkProgram(shaderProgram);
+    if (!gl.getProgramParameter(shaderProgram, gl.LINK_STATUS)) {
+        alert('Unable to initialize the wireframe shader program: ' + gl.getProgramInfoLog(shaderProgram));
+        return null;
+    }
+    return {
+        program: shaderProgram,
+        attribLocations: {
+            vertexPosition: gl.getAttribLocation(shaderProgram, 'aPosition'),
+        },
+        uniformLocations: {
+            uMVPMatrixHandle: gl.getUniformLocation(shaderProgram, 'uMVPMatrix'),
+            uColorHandle: gl.getUniformLocation(shaderProgram, 'uColor'),
+        },
+    };
+}
+
+// 在飞机实体面之上叠加绘制三角形线框（调试模式）。
+// mModelMatrix 已由前一次 drawObject/drawObjectPhong 按当前姿态构建好，这里直接复用，
+// 与实体面完全对齐。用主/上帝相机的 VP 组合出 MVP。
+function drawFighterWireframe(gl, buffers, isGodView) {
+    if (null == mWireframeProgram || !buffers.wire) return;
+
+    var mvp = mat4.create();
+    if (isGodView) {
+        mat4.multiply(mvp, mGodViewMatrix, mModelMatrix);
+        mat4.multiply(mvp, mGodProjectionMatrix, mvp);
+    } else {
+        mat4.multiply(mvp, mViewMatrix, mModelMatrix);
+        mat4.multiply(mvp, mProjectionMatrix, mvp);
+    }
+
+    gl.useProgram(mWireframeProgram.program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffers.wire);
+    gl.vertexAttribPointer(mWireframeProgram.attribLocations.vertexPosition, 3, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(mWireframeProgram.attribLocations.vertexPosition);
+    gl.uniformMatrix4fv(mWireframeProgram.uniformLocations.uMVPMatrixHandle, false, mvp);
+    gl.uniform4fv(mWireframeProgram.uniformLocations.uColorHandle, [0.15, 1.0, 0.35, 1.0]);  // 亮绿色
+
+    // 线框略微前移（depthFunc LEQUAL 已足够让同深度的边覆盖面），画在实体面之后即可。
+    gl.drawArrays(gl.LINES, 0, buffers.wireCnt);
 }
 
 function updateBackgroundShader() {
@@ -2163,10 +2314,28 @@ function initFighterBuffers(gl) {
             gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffer);
             gl.bufferData(gl.ARRAY_BUFFER, uvCoords.array, gl.STATIC_DRAW);
 
-            // // index
-            // const indexBuffer = gl.createBuffer();
-            // gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
-            // gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(mIndices.array), gl.STATIC_DRAW);
+            // 调试线框：模型是非索引三角形汤（每 3 个顶点一个三角形），
+            // 为每个三角形展开 3 条边（6 个顶点）成一份独立的 gl.LINES 顶点数组。
+            // 直接用顶点而非 16 位索引，避免 WebGL1 UNSIGNED_SHORT 索引上限（65535）
+            // 在高面数模型上溢出。线框在实体面之后叠加绘制（见 drawFighterWireframe）。
+            const srcPos = vertices.array;
+            const triCnt = Math.floor(vertices.count / 3);
+            const wireVerts = new Float32Array(triCnt * 6 * 3);   // 每三角形 3 边 × 2 端点 × 3 分量
+            var wp = 0;
+            for (var t = 0; t < triCnt; t++) {
+                var a = t * 9, b = t * 9 + 3, c = t * 9 + 6;   // 三角形三个顶点在 srcPos 里的起始下标
+                // 边 a-b, b-c, c-a
+                var edges = [a, b, b, c, c, a];
+                for (var e = 0; e < edges.length; e++) {
+                    var o = edges[e];
+                    wireVerts[wp++] = srcPos[o];
+                    wireVerts[wp++] = srcPos[o + 1];
+                    wireVerts[wp++] = srcPos[o + 2];
+                }
+            }
+            const wireBuffer = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, wireBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, wireVerts, gl.STATIC_DRAW);
 
             var objectGroupBuffer = {
                 position: positionBuffer,
@@ -2174,6 +2343,8 @@ function initFighterBuffers(gl) {
                 uv: uvBuffer,
                 drawCnt: vertices.count,   // may be indices.count if has indice
                 // indices: indexBuffer,
+                wire: wireBuffer,          // 调试线框顶点缓冲
+                wireCnt: triCnt * 6,       // 线框顶点数（= 三角形数 × 6）
             };
             mObjectBuffer.push(objectGroupBuffer);
         }
@@ -3887,6 +4058,10 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
                     mObjectNormalTexture, mObjectMetalnessTexture, mObjectRoughnessTexture, mObjectEmissiveTexture,
                     mBrdfLutTexture, mBackgroundTexture, mObjectBuffer[i].drawCnt, deltaTime, false, false);
             }
+            // 调试模式：实体面之上叠加三角形线框（左窗口 = 主相机）
+            if (mDebugWireframe) {
+                drawFighterWireframe(gl, mObjectBuffer[i], false);
+            }
         }
     }
     // draw terrain
@@ -4059,6 +4234,10 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
                 drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), mObjectBuffer[i], mObjectDiffuseTexture,
                     mObjectNormalTexture, mObjectMetalnessTexture, mObjectRoughnessTexture, mObjectEmissiveTexture,
                     mBrdfLutTexture, mBackgroundTexture, mObjectBuffer[i].drawCnt, deltaTime, false, true);
+            }
+            // 调试模式：实体面之上叠加三角形线框（右窗口 = 上帝视角）
+            if (mDebugWireframe) {
+                drawFighterWireframe(gl, mObjectBuffer[i], true);
             }
         }
     }
