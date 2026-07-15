@@ -439,6 +439,7 @@ class GLScene extends GLCanvas {
         App.Video.init(gl);
         App.Cloud.init(gl, requestRender);
         App.Exhaust.init(gl);
+        App.Parachute.init(gl);
         App.Sphere.init(gl);
         App.BlendSort.init(gl);
         App.Mipmap.init(gl);
@@ -2407,6 +2408,18 @@ function initSu27Buffers(gl) {
         return null;   // 机身/座舱/发动机等固定件
     }
 
+    // 弹射件分类：座舱盖玻璃/座椅/飞行员，弹射逃生时脱离机身独立运动。
+    //   canopy: 座舱盖(Canopy01 + Glass_Canopy01) 先向上后掀飞；
+    //   seat:   弹射座椅(Eject_Seat01) 底部喷火弹射，升顶后坠落；
+    //   pilot:  飞行员(Pilot01) 随座椅弹出，升顶后与座椅分离、开伞缓降。
+    function classifyEject(name) {
+        var n = (name || '').toLowerCase();
+        if (n.indexOf('glass_canopy') >= 0 || n.indexOf('canopy') >= 0) return 'canopy';
+        if (n.indexOf('eject_seat') >= 0 || n.indexOf('seat') >= 0) return 'seat';
+        if (n.indexOf('pilot') >= 0) return 'pilot';
+        return null;
+    }
+
     var loader = new THREE.OBJLoader();
     loader.load('./model/Su-27.obj', function (object) {
         for (var i = 0; i < object.children.length; i++) {
@@ -2433,17 +2446,20 @@ function initSu27Buffers(gl) {
                 gl.bufferData(gl.ARRAY_BUFFER, uvCoords.array, gl.STATIC_DRAW);
             }
 
+            // 包围盒：舵面铰链枢轴与弹射件局部中心都需要
+            var src = vertices.array;
+            var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+            for (var v = 0; v < src.length; v += 3) {
+                var x = src[v], y = src[v + 1], z = src[v + 2];
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+            }
+            var center = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
+
             // 舵面元数据：铰链枢轴取该部件包围盒前缘(min z)，转轴按类型
             var surf = classify(child.name);
             if (surf) {
-                var src = vertices.array;
-                var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
-                for (var v = 0; v < src.length; v += 3) {
-                    var x = src[v], y = src[v + 1], z = src[v + 2];
-                    if (x < minX) minX = x; if (x > maxX) maxX = x;
-                    if (y < minY) minY = y; if (y > maxY) maxY = y;
-                    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-                }
                 // 枢轴：翼展/竖向取中点，沿机身方向取前缘(靠机头，z 最小)
                 surf.pivot = [(minX + maxX) / 2, (minY + maxY) / 2, minZ];
             }
@@ -2454,6 +2470,8 @@ function initSu27Buffers(gl) {
                 uv: uvCoords ? uvBuffer : null,
                 drawCnt: vertices.count,
                 surf: surf,          // null=固定件；否则 { type, axis, side, pivot }
+                ejectType: classifyEject(child.name),   // 'canopy'|'seat'|'pilot'|null
+                center: center,      // 部件局部包围盒中心(弹射世界变换用)
                 name: child.name,
             });
         }
@@ -2481,6 +2499,15 @@ function su27PartHingeMatrix(part) {
     mat4.rotate(m, m, ang, surf.axis);
     mat4.translate(m, m, [-surf.pivot[0], -surf.pivot[1], -surf.pivot[2]]);
     return m;
+}
+
+// 取某类弹射件的局部包围盒中心(模型局部坐标，未乘缩放)。找不到返回 null。
+// 供 AirCombat 弹射动画把座椅/飞行员/座舱盖的世界初始位置对齐到它们在机身上的位置。
+function su27EjectPartCenter(ejectType) {
+    for (var i = 0; i < mSu27Buffer.length; i++) {
+        if (mSu27Buffer[i].ejectType === ejectType) return mSu27Buffer[i].center;
+    }
+    return null;
 }
 
 function cullVertex(vertices, indices) {
@@ -3788,8 +3815,22 @@ function calcSquareProgress(progress) {
 function drawFighterModel(gl, deltaTime, isGodView) {
     // ── 空战：分部件 Su-27，舵面各带铰链矩阵 ──
     if (mNeedDrawAirCombat && mSu27Buffer.length > 0) {
+        var ejecting = App.AirCombat.isEjecting && App.AirCombat.isEjecting();
+        var bodyVisible = !ejecting || (App.AirCombat.isPlaneBodyVisible && App.AirCombat.isPlaneBodyVisible());
         for (var i = 0; i < mSu27Buffer.length; i++) {
             var part = mSu27Buffer[i];
+            // 弹射期：座舱盖/座椅/飞行员脱离机身，用各自世界矩阵；到点后飞行员随伞、座椅坠落。
+            if (ejecting && part.ejectType) {
+                var wm = App.AirCombat.getEjectPartMatrix(part.ejectType, part.center);
+                if (!wm) continue;   // 该件当前不显示
+                drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), part,
+                    mSu27DiffuseTexture, mSu27NormalTexture,
+                    mSu27MetalTexture, mSu27RoughnessTexture, mSu27EmissiveTexture,
+                    mBrdfLutTexture, mBackgroundTexture, part.drawCnt, deltaTime, false, isGodView, null, wm);
+                continue;
+            }
+            // 机身固定件：坠地爆炸后隐藏；弹射件在非弹射期正常随机身画
+            if (ejecting && !bodyVisible) continue;
             var hinge = su27PartHingeMatrix(part);   // 舵面→铰链矩阵；固定件→null
             drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), part,
                 mSu27DiffuseTexture, mSu27NormalTexture,
@@ -3825,7 +3866,7 @@ function drawObject(gl, pbrLightingProgram, shadowProgram, buffers,
     emissiveTexture,
     brdfLutTexture,
     diffuseEnvTexture,
-    drawCount, deltaTime, isDrawShadow, isGodView, hingeMatrix) {
+    drawCount, deltaTime, isDrawShadow, isGodView, hingeMatrix, modelOverride) {
     // Set the drawing position to the "identity" point, which is the center of the scene.
     mModelMatrix = mat4.create();
     mat4.translate(mModelMatrix,     // destination matrix
@@ -3899,6 +3940,12 @@ function drawObject(gl, pbrLightingProgram, shadowProgram, buffers,
     // 让升降舵/副翼/方向舵绕各自铰链偏转，其余固定件 hingeMatrix 为 null 不受影响。
     if (hingeMatrix) {
         mat4.multiply(mModelMatrix, mModelMatrix, hingeMatrix);
+    }
+
+    // 弹射逃生：座舱盖/座椅/飞行员脱离飞机后在【世界空间】独立运动，直接用传入的
+    // 整体模型矩阵覆盖上面按飞机姿态算出的 mModelMatrix（顶点仍是模型局部坐标）。
+    if (modelOverride) {
+        mat4.copy(mModelMatrix, modelOverride);
     }
 
     mat4.copy(mMITMatrix, mModelMatrix);
@@ -4234,7 +4281,7 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         App.SkyBox.draw(gl, false);
 
     if (mNeedDrawFighter &&
-        !(mNeedDrawAirCombat && !App.AirCombat.isPlaneVisible())) {
+        !(mNeedDrawAirCombat && !App.AirCombat.isPlaneVisible() && !App.AirCombat.isEjecting())) {
         drawFighterModel(gl, deltaTime, false);
     }
     // draw terrain
@@ -4268,6 +4315,10 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         if (App.Cloud) App.Cloud.draw(gl, false);
         // 尾焰：加色发光粒子拖尾（在地形/飞机之后叠加）
         if (App.Exhaust) App.Exhaust.draw(gl, false);
+        // 降落伞：开伞后罩在飞行员上方缓降
+        if (App.Parachute && App.Parachute.isEnabled() && App.AirCombat.getPilotPos) {
+            App.Parachute.draw(gl, vpAir, App.AirCombat.getPilotPos());
+        }
         // 坠毁：在飞机位置画爆炸 billboard（正对主相机）
         if (!App.AirCombat.isAlive()) {
             App.SpriteSheet.drawAt(gl, vpAir, mVIMatrix, App.AirCombat.getCrashPos(), 12.0, true);
@@ -4401,7 +4452,7 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
     /* draw another screen */
     gl.viewport(mViewportWidth, 0, mViewportWidth, mViewportHeight);
     if (mNeedDrawFighter &&
-        !(mNeedDrawAirCombat && !App.AirCombat.isPlaneVisible())) {
+        !(mNeedDrawAirCombat && !App.AirCombat.isPlaneVisible() && !App.AirCombat.isEjecting())) {
         drawFighterModel(gl, deltaTime, true);
     }
     if (mNeedDrawSkyBox)
@@ -4436,6 +4487,10 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         if (App.Cloud) App.Cloud.draw(gl, true);
         // 尾焰（上帝视角）
         if (App.Exhaust) App.Exhaust.draw(gl, true);
+        // 降落伞（上帝视角）
+        if (App.Parachute && App.Parachute.isEnabled() && App.AirCombat.getPilotPos) {
+            App.Parachute.draw(gl, vpAirGod, App.AirCombat.getPilotPos());
+        }
         if (!App.AirCombat.isAlive()) {
             App.SpriteSheet.drawAt(gl, vpAirGod, mGodVIMatrix, App.AirCombat.getCrashPos(), 12.0, false);
         }

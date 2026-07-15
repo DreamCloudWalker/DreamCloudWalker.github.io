@@ -267,6 +267,22 @@ App.Exhaust = (function () {
         isEnabled: function () { return _enabled; },
         // 每帧推进（由 AirCombat.update 调用）：state={pos,fwd,up,right,boost,alive}
         update: function (dt, state) { _update(dt, state); },
+        // 在任意世界点沿指定方向喷发火焰(弹射座椅底部火箭)。dir=喷口朝向(火焰沿 -dir 喷出)。
+        // rate=本帧发射的粒子数近似(按 dt 折算)。
+        emitAt: function (dt, pos, dir, rate) {
+            if (!_enabled) return;
+            var fwd = vec3.fromValues(dir[0], dir[1], dir[2]);   // 火焰沿 -fwd 喷出，故 fwd=上升方向
+            // 构造与 fwd 正交的 right/up 用于侧向扰动
+            var ref = Math.abs(fwd[1]) > 0.9 ? [1, 0, 0] : [0, 1, 0];
+            var right = vec3.create(); vec3.cross(right, fwd, ref); vec3.normalize(right, right);
+            var up = vec3.create(); vec3.cross(up, right, fwd); vec3.normalize(up, up);
+            _emitAcc += (rate || 60) * dt;
+            var n = Math.floor(_emitAcc);
+            _emitAcc -= n;
+            for (var s = 0; s < n; s++) {
+                _spawn(pos, fwd, right, up, true);
+            }
+        },
         // 主视口 / 上帝视角各画一次
         draw: function (gl, isGodView) { _draw(gl, isGodView); },
     };
