@@ -24,6 +24,7 @@ App.SpriteSheet = (function () {
     var _curFrame = 0;               // 当前帧索引 0..39
     var _accum = 0;                  // 帧时间累加器（秒）
     var _lastT = 0;                  // 上一次更新的时间戳（ms）
+    var _loopCount = 0;              // 已循环播放的次数（爆炸每循环一次缩小一点）
 
     function _initShader(gl) {
         var vsSource = `
@@ -150,7 +151,9 @@ App.SpriteSheet = (function () {
         var spf = 1.0 / _fps;     // 每帧应停留的秒数
         while (_accum >= spf) {
             _accum -= spf;
-            _curFrame = (_curFrame + 1) % FRAME_COUNT;
+            var next = _curFrame + 1;
+            if (next >= FRAME_COUNT) _loopCount++;   // 循环回绕计一次
+            _curFrame = next % FRAME_COUNT;
         }
     }
 
@@ -270,9 +273,11 @@ App.SpriteSheet = (function () {
         setFrame: function (i) {
             _curFrame = ((i % FRAME_COUNT) + FRAME_COUNT) % FRAME_COUNT;
             _accum = 0;
+            if (i === 0) _loopCount = 0;   // 从头播放：重置循环计数
         },
         getFrame: function () { return _curFrame; },
         getFrameCount: function () { return FRAME_COUNT; },
+        getLoopCount: function () { return _loopCount; },   // 已循环次数（爆炸缩小用）
     };
 })();
 

@@ -3819,17 +3819,26 @@ function drawFighterModel(gl, deltaTime, isGodView) {
         var bodyVisible = !ejecting || (App.AirCombat.isPlaneBodyVisible && App.AirCombat.isPlaneBodyVisible());
         for (var i = 0; i < mSu27Buffer.length; i++) {
             var part = mSu27Buffer[i];
-            // 弹射期：座舱盖/座椅/飞行员脱离机身，用各自世界矩阵；到点后飞行员随伞、座椅坠落。
+            // 弹射件(座舱盖/座椅/飞行员)：一旦脱离机身，用各自世界矩阵独立绘制。
             if (ejecting && part.ejectType) {
                 var wm = App.AirCombat.getEjectPartMatrix(part.ejectType, part.center);
-                if (!wm) continue;   // 该件当前不显示
+                if (wm) {
+                    drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), part,
+                        mSu27DiffuseTexture, mSu27NormalTexture,
+                        mSu27MetalTexture, mSu27RoughnessTexture, mSu27EmissiveTexture,
+                        mBrdfLutTexture, mBackgroundTexture, part.drawCnt, deltaTime, false, isGodView, null, wm);
+                    continue;
+                }
+                // wm=null：该弹射件仍在机舱里(座舱盖弹飞段的座椅/飞行员)，随机身一起画。
+                // 落到下面机身路径；但机身已隐藏(坠地)时则不画。
+                if (!bodyVisible) continue;
                 drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), part,
                     mSu27DiffuseTexture, mSu27NormalTexture,
                     mSu27MetalTexture, mSu27RoughnessTexture, mSu27EmissiveTexture,
-                    mBrdfLutTexture, mBackgroundTexture, part.drawCnt, deltaTime, false, isGodView, null, wm);
+                    mBrdfLutTexture, mBackgroundTexture, part.drawCnt, deltaTime, false, isGodView, null);
                 continue;
             }
-            // 机身固定件：坠地爆炸后隐藏；弹射件在非弹射期正常随机身画
+            // 机身固定件：坠地爆炸后隐藏；非弹射期正常画
             if (ejecting && !bodyVisible) continue;
             var hinge = su27PartHingeMatrix(part);   // 舵面→铰链矩阵；固定件→null
             drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), part,
@@ -4319,9 +4328,12 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         if (App.Parachute && App.Parachute.isEnabled() && App.AirCombat.getPilotPos) {
             App.Parachute.draw(gl, vpAir, App.AirCombat.getPilotPos());
         }
-        // 坠毁：在飞机位置画爆炸 billboard（正对主相机）
+        // 坠毁：在飞机位置画爆炸 billboard（正对主相机）。
+        // 连续循环时逐次缩小：每循环一次乘 0.6，最小 0.15 倍，模拟爆炸渐渐熄灭。
         if (!App.AirCombat.isAlive()) {
-            App.SpriteSheet.drawAt(gl, vpAir, mVIMatrix, App.AirCombat.getCrashPos(), 12.0, true);
+            var loops = App.SpriteSheet.getLoopCount ? App.SpriteSheet.getLoopCount() : 0;
+            var explScale = Math.max(0.15, Math.pow(0.6, loops));
+            App.SpriteSheet.drawAt(gl, vpAir, mVIMatrix, App.AirCombat.getCrashPos(), 12.0 * explScale, true);
         }
     }
     if (mNeedDrawSphere) {
@@ -4492,7 +4504,9 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
             App.Parachute.draw(gl, vpAirGod, App.AirCombat.getPilotPos());
         }
         if (!App.AirCombat.isAlive()) {
-            App.SpriteSheet.drawAt(gl, vpAirGod, mGodVIMatrix, App.AirCombat.getCrashPos(), 12.0, false);
+            var loopsG = App.SpriteSheet.getLoopCount ? App.SpriteSheet.getLoopCount() : 0;
+            var explScaleG = Math.max(0.15, Math.pow(0.6, loopsG));
+            App.SpriteSheet.drawAt(gl, vpAirGod, mGodVIMatrix, App.AirCombat.getCrashPos(), 12.0 * explScaleG, false);
         }
     }
     // draw uv demo

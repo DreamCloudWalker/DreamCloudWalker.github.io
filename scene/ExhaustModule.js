@@ -24,9 +24,9 @@ App.Exhaust = (function () {
     var _emitAcc = 0.0;          // 发射累加器（按发射率累计到 1 就发一颗）
 
     // ── 发射/外观参数（未缩放世界坐标，与飞机同一尺度）──
-    var NOZZLE_BACK = 2.6;       // 喷口在飞机质心后方的距离
-    var NOZZLE_DOWN = 0.15;      // 喷口略低于质心
-    var NOZZLE_SEP  = 0.7;       // 双喷口沿右翼轴的半间距
+    var NOZZLE_BACK = 2.2;       // 喷口在飞机质心后方的距离（收近机身，更贴发动机尾喷口）
+    var NOZZLE_DOWN = 0.1;       // 喷口略低于质心（收一点）
+    var NOZZLE_SEP  = 0.35;      // 双喷口沿右翼轴的半间距（收窄，靠拢机身中线）
     var EMIT_RATE   = 220.0;     // 每秒发射粒子数（普通）
     var EMIT_BOOST  = 420.0;     // 加力时每秒发射数
     var LIFE        = 0.40;      // 粒子寿命（秒，普通）

@@ -56,9 +56,12 @@ App.AirCombat = (function () {
     var _phase = 'fly';              // 'fly' | 'ejecting' | 'chute'
     var _ejT = 0;                    // 弹射序列计时(秒)
     var EJECT_PREDICT_T = 3.0;       // 预测撞地时间阈值(秒)
-    var EJECT_RISE_T = 3.0;          // 座椅弹射上升到最高点的时长(=飞机坠地时长)
-    var CANOPY_DELAY = 0.0;          // 座舱盖立即掀飞
-    var SEAT_DELAY = 0.25;           // 座椅稍后于座舱盖弹出
+    // 两段式时间线(顺序执行)：
+    //   [0, CANOPY_PHASE_T]           座舱盖弹飞段：相机怼近座舱，只掀座舱盖，飞机仍平飞。
+    //   [CANOPY_PHASE_T, +EJECT_RISE_T] 弹射段：座椅+飞行员点火弹射升到最高点(3秒)，
+    //                                  飞机在这 3 秒内俯冲下坠，段末坠地爆炸、开伞。
+    var CANOPY_PHASE_T = 1.5;        // 座舱盖弹飞段时长(秒)
+    var EJECT_RISE_T = 3.0;          // 弹射段：座椅升到最高点的时长(=飞机坠地时长)
     var GRAVITY = 9.8;               // 重力加速度(世界单位/秒²)
 
     // 弹射瞬间快照(世界空间)：机身位姿 + 各弹射件的世界初始位置/朝向
@@ -75,6 +78,9 @@ App.AirCombat = (function () {
     var _seatFalling = false;        // 座椅是否已与飞行员分离进入坠落
     var _camDist = CAM_BACK;         // 弹射后相机拉远的当前距离(平滑增长)
     var _ejRespawnT = 0;             // 开伞后重生计时
+    var _ejCamCenter = vec3.create();// 弹射相机注视点(平滑)
+    var _ejCamInited = false;        // 弹射相机注视点是否已初始化
+    var EJECT_CAM_CLOSE_DIST = 9.0;  // 座舱盖弹飞段的相机近景距离
 
     // ── 舵面偏角（弧度）──
     // 由操纵输入平滑驱动、松键回中，供 learnOpenGLES 的 Su-27 分部件铰链使用：
@@ -136,6 +142,7 @@ App.AirCombat = (function () {
         _chuteOpen = false;
         _seatFalling = false;
         _camDist = CAM_BACK;
+        _ejCamInited = false;
         if (App.Parachute && App.Parachute.setEnabled) App.Parachute.setEnabled(false);
     }
 
@@ -238,7 +245,8 @@ App.AirCombat = (function () {
         _planeCrashed = false;
         _chuteOpen = false;
         _seatFalling = false;
-        _camDist = CAM_BACK;
+        _camDist = EJECT_CAM_CLOSE_DIST;   // 开局怼近座舱
+        _ejCamInited = false;              // 相机注视点待初始化到座舱
         _alive = true;           // 飞机此刻还在(未坠地)，正常绘制机身
 
         vec3.copy(_ejPlanePos, _pos);
@@ -264,78 +272,88 @@ App.AirCombat = (function () {
         if (App.SpriteSheet) { App.SpriteSheet.setFps(30); App.SpriteSheet.setPlaying(true); App.SpriteSheet.setFrame(0); }
     }
 
-    // 弹射序列每帧推进(世界空间物理)。
+    // 弹射序列每帧推进(世界空间物理)。两段式：先座舱盖弹飞(CANOPY_PHASE_T)，再座椅弹射(EJECT_RISE_T)。
     function _updateEject(gl, dt) {
         _ejT += dt;
+        var inCanopyPhase = _ejT < CANOPY_PHASE_T;    // 第1段：只掀座舱盖
+        var ejT2 = _ejT - CANOPY_PHASE_T;             // 第2段(弹射)内的局部计时
 
-        // ── 飞机(未坠地前)继续按弹射瞬间的姿态惯性下坠，EJECT_RISE_T 时触地爆炸 ──
+        // ── 飞机运动 ──
+        // 第1段：保持弹射瞬间姿态平飞(不下坠)，让镜头安心看座舱盖弹出。
+        // 第2段：开始俯冲下坠，历时 EJECT_RISE_T 触地爆炸(与座椅升顶同步)。
         if (!_planeCrashed) {
-            // 飞机沿弹射瞬间前向继续飞 + 受重力下沉，制造坠落观感
             vec3.scaleAndAdd(_pos, _pos, _ejFwd, _speed * dt);
-            _pos[1] -= 0.5 * GRAVITY * dt * (_ejT);   // 逐渐加速下沉
-            var ws = App.InfiniteTerrain.getWorldScale() || 1.0;
-            var groundWorld = App.InfiniteTerrain.getHeight(_pos[0], _pos[2]) / ws;
-            if (_ejT >= EJECT_RISE_T || _pos[1] <= groundWorld + 1.0) {
-                _pos[1] = groundWorld + 1.0;
-                _planeCrashed = true;
-                _alive = false;      // 机身隐藏，露出爆炸精灵
-                if (App.SpriteSheet) { App.SpriteSheet.setPlaying(true); App.SpriteSheet.setFrame(0); }
+            if (!inCanopyPhase) {
+                _pos[1] -= 0.5 * GRAVITY * dt * ejT2;   // 第2段逐渐加速下沉
+                var ws = App.InfiniteTerrain.getWorldScale() || 1.0;
+                var groundWorld = App.InfiniteTerrain.getHeight(_pos[0], _pos[2]) / ws;
+                if (ejT2 >= EJECT_RISE_T || _pos[1] <= groundWorld + 1.0) {
+                    _pos[1] = groundWorld + 1.0;
+                    _planeCrashed = true;
+                    _alive = false;      // 机身隐藏，露出爆炸精灵
+                    if (App.SpriteSheet) { App.SpriteSheet.setPlaying(true); App.SpriteSheet.setFrame(0); }
+                }
             }
         }
 
-        // ── 座舱盖：立即掀飞，沿机体上方+后方飞出并翻滚，受重力 ──
-        if (_ejT >= CANOPY_DELAY) {
-            var cv = _canopy.vel;
-            if (vec3.length(cv) < 1e-4 && _ejT < CANOPY_DELAY + dt * 2) {
-                // 初速：上方 12 + 后方(−fwd) 6
-                vec3.scaleAndAdd(cv, cv, _ejUp, 12.0);
-                vec3.scaleAndAdd(cv, cv, _ejFwd, -6.0);
-            }
-            cv[1] -= GRAVITY * dt;
-            vec3.scaleAndAdd(_canopy.pos, _canopy.pos, cv, dt);
-            _canopy.spin += 5.0 * dt;
+        // ── 座舱盖：第1段一开始就掀飞。关键：继承飞机前进速度(_ejFwd*_speed)，
+        // 再叠加彈射相对速度(上方 + 相对机身略微后掠)，于是座舱盖跟着飞机往前走、
+        // 只是浮在座舱上方偏后一点，不会被还在前飞的飞机瞬间甩开(符合物理)。
+        var cv = _canopy.vel;
+        if (vec3.length(cv) < 1e-4 && _ejT < dt * 2) {
+            vec3.scaleAndAdd(cv, cv, _ejFwd, _speed);   // 继承载机前速
+            vec3.scaleAndAdd(cv, cv, _ejUp, 12.0);      // 向上弹出
+            vec3.scaleAndAdd(cv, cv, _ejFwd, -5.0);     // 相对机身略微后掠(落到座舱后上方)
         }
+        cv[1] -= GRAVITY * dt;
+        vec3.scaleAndAdd(_canopy.pos, _canopy.pos, cv, dt);
+        _canopy.spin += 5.0 * dt;
 
-        // ── 座椅+飞行员：SEAT_DELAY 后一起点火弹射，沿世界正上方为主 ──
-        if (_ejT >= SEAT_DELAY) {
-            var localT = _ejT - SEAT_DELAY;
-            if (!_seatFalling) {
-                if (vec3.length(_seat.vel) < 1e-4) {
-                    // 初速设计成 EJECT_RISE_T 时恰好到最高点：v0 = g * riseTime
-                    var v0 = GRAVITY * (EJECT_RISE_T - SEAT_DELAY);
-                    // 主要沿世界上方(略带机体上方倾斜)，加一点后向
-                    var dir = vec3.fromValues(0, 1, 0);
-                    vec3.scaleAndAdd(dir, dir, _ejUp, 0.3);
-                    vec3.scaleAndAdd(dir, dir, _ejFwd, -0.15);
-                    vec3.normalize(dir, dir);
-                    vec3.scale(_seat.vel, dir, v0);
-                    vec3.copy(_pilot.vel, _seat.vel);
-                }
-                // 座椅与飞行员同步上升(受重力)
-                _seat.vel[1] -= GRAVITY * dt;
-                vec3.scaleAndAdd(_seat.pos, _seat.pos, _seat.vel, dt);
-                _pilot.vel[1] -= GRAVITY * dt;
-                vec3.scaleAndAdd(_pilot.pos, _pilot.pos, _pilot.vel, dt);
-                _seat.spin += 3.0 * dt;
+        // ── 座椅+飞行员：第2段(座舱盖弹飞后)才点火弹射，沿世界正上方为主 ──
+        if (inCanopyPhase) {
+            // 第1段：座椅/飞行员仍在座舱里，跟随飞机移动(它们此时作为机身部件绘制)，
+            // 保持世界位置与当前机身座舱一致，便于第2段从正确位置弹出。
+            var cS = su27EjectPartCenter && su27EjectPartCenter('seat');
+            var cP = su27EjectPartCenter && su27EjectPartCenter('pilot');
+            var fb = [0, 0.06, -0.68];
+            _partWorldFromLocal(cS || fb, _pos, _orient, _seat.pos);
+            _partWorldFromLocal(cP || fb, _pos, _orient, _pilot.pos);
+        } else if (!_seatFalling) {
+            if (vec3.length(_seat.vel) < 1e-4) {
+                // 竖直分量设计成 EJECT_RISE_T 时恰好到最高点：v0 = g * riseTime
+                var v0 = GRAVITY * EJECT_RISE_T;
+                var dir = vec3.fromValues(0, 1, 0);
+                vec3.scaleAndAdd(dir, dir, _ejUp, 0.3);
+                vec3.scaleAndAdd(dir, dir, _ejFwd, -0.15);
+                vec3.normalize(dir, dir);
+                vec3.scale(_seat.vel, dir, v0);
+                // 继承载机前进速度，座椅/飞行员随飞机一起向前(不被甩到后面)
+                vec3.scaleAndAdd(_seat.vel, _seat.vel, _ejFwd, _speed);
+                vec3.copy(_pilot.vel, _seat.vel);
+            }
+            // 座椅与飞行员同步上升(受重力)
+            _seat.vel[1] -= GRAVITY * dt;
+            vec3.scaleAndAdd(_seat.pos, _seat.pos, _seat.vel, dt);
+            _pilot.vel[1] -= GRAVITY * dt;
+            vec3.scaleAndAdd(_pilot.pos, _pilot.pos, _pilot.vel, dt);
+            _seat.spin += 3.0 * dt;
 
-                // 座椅喷火：底部沿速度反方向喷(参考尾焰)
-                if (App.Exhaust && App.Exhaust.emitAt && localT < (EJECT_RISE_T - SEAT_DELAY) * 0.6) {
-                    var vdir = vec3.create();
-                    vec3.normalize(vdir, _seat.vel);
-                    App.Exhaust.emitAt(dt, _seat.pos, vdir, 80);
-                }
+            // 座椅喷火：底部沿速度反方向喷(参考尾焰)，弹射上升前 60% 时段喷火
+            if (App.Exhaust && App.Exhaust.emitAt && ejT2 < EJECT_RISE_T * 0.6) {
+                var vdir = vec3.create();
+                vec3.normalize(vdir, _seat.vel);
+                App.Exhaust.emitAt(dt, _seat.pos, vdir, 80);
+            }
 
-                // 到达最高点(速度转负) → 飞行员与座椅分离，开伞
-                if (_seat.vel[1] <= 0 && localT >= (EJECT_RISE_T - SEAT_DELAY) * 0.9) {
-                    _seatFalling = true;
-                    _chuteOpen = true;
-                    _phase = 'chute';
-                    // 飞行员开伞后缓降：竖直速度大幅衰减
-                    _pilot.vel[1] = -2.0;
-                    _pilot.vel[0] *= 0.3; _pilot.vel[2] *= 0.3;
-                    _showEjectTip('降落伞展开');
-                    if (App.Parachute && App.Parachute.setEnabled) App.Parachute.setEnabled(true);
-                }
+            // 到达最高点(速度转负) → 飞行员与座椅分离，开伞
+            if (_seat.vel[1] <= 0 && ejT2 >= EJECT_RISE_T * 0.9) {
+                _seatFalling = true;
+                _chuteOpen = true;
+                _phase = 'chute';
+                _pilot.vel[1] = -2.0;
+                _pilot.vel[0] *= 0.3; _pilot.vel[2] *= 0.3;
+                _showEjectTip('降落伞展开');
+                if (App.Parachute && App.Parachute.setEnabled) App.Parachute.setEnabled(true);
             }
         }
 
@@ -443,10 +461,10 @@ App.AirCombat = (function () {
     }
 
     // 第三人称相机：机位 = 飞机后上方，看向飞机前方一点。写入全局视图/投影矩阵。
-    function _updateCameras() {
-        // 弹射期专用相机：框住飞行员、座椅、坠机点，随时间慢慢拉远
+    function _updateCameras(dt) {
+        // 弹射期专用相机：先怼近座舱看座舱盖弹出，再拉远框住飞行员/座椅/坠机点
         if (_phase === 'ejecting' || _phase === 'chute') {
-            _updateEjectCamera();
+            _updateEjectCamera(dt);
             return;
         }
 
@@ -501,13 +519,13 @@ App.AirCombat = (function () {
 
     // 爆炸 billboard 在飞机坠毁位置绘制，由 learnOpenGLES 主循环通过 SpriteSheet.drawAt 完成。
 
-    // 弹射相机：取飞行员/座椅/坠机点(或下坠中的飞机)的包围球中心与半径，
-    // 相机沿一个固定斜后上方向拉到能框住整个球的距离(随包围盒增大而变远)，始终看向中心。
+    // 弹射相机：分两段(与动画两段对齐)。
+    //   第1段(t<CANOPY_PHASE_T)：怼近座舱盖，看它弹出；注视点=座舱盖，距离=近景。
+    //   第2段：注视点平滑过渡到"飞行员/座椅/坠机点包围盒中心"，相机拉远到能框住整体的距离。
     function _updateEjectCamera(dt) {
-        // 关注点集合
-        var pts = [_pilot.pos, _seat.pos];
-        pts.push(_planeCrashed ? _pos : _pos);   // 坠机点/下坠中的飞机
-        // 包围盒中心 + 半径
+        dt = dt || 0.016;
+        // 关注点集合(第2段用)
+        var pts = [_pilot.pos, _seat.pos, _pos];
         var mn = vec3.fromValues(Infinity, Infinity, Infinity);
         var mx = vec3.fromValues(-Infinity, -Infinity, -Infinity);
         for (var i = 0; i < pts.length; i++) {
@@ -516,17 +534,38 @@ App.AirCombat = (function () {
                 if (pts[i][a] > mx[a]) mx[a] = pts[i][a];
             }
         }
-        var center = vec3.create();
-        vec3.add(center, mn, mx); vec3.scale(center, center, 0.5);
+        var boxCenter = vec3.create();
+        vec3.add(boxCenter, mn, mx); vec3.scale(boxCenter, boxCenter, 0.5);
         var radius = vec3.distance(mn, mx) * 0.5 + 6.0;
 
-        // 相机距离：让半径为 radius 的球在 FOV 内。dist = radius / sin(halfFov)，留些余量。
+        // 目标注视点 & 目标距离，按阶段选择
+        var targetCenter = vec3.create();
+        var targetDist;
         var halfFov = mHalfFov || (Math.PI / 6);
-        var needDist = radius / Math.max(0.1, Math.sin(halfFov)) + 8.0;
-        // 相机慢慢拉远：当前距离向 needDist 平滑逼近(慢速，营造缓缓拉远)
-        _camDist += (needDist - _camDist) * 0.08;
+        var inClose = _ejT < CANOPY_PHASE_T;
+        if (inClose) {
+            // 第1段：跟着飞机座舱附近，同时把弹出的座舱盖收进画面。
+            // 注视点取【座舱(座椅位置，随飞机前移) 与 座舱盖】的中点，两者都在框内。
+            vec3.add(targetCenter, _seat.pos, _canopy.pos);
+            vec3.scale(targetCenter, targetCenter, 0.5);
+            targetDist = EJECT_CAM_CLOSE_DIST;
+        } else {
+            // 第2段：框住整体
+            vec3.copy(targetCenter, boxCenter);
+            targetDist = radius / Math.max(0.1, Math.sin(halfFov)) + 8.0;
+        }
 
-        // 相机方向：弹射瞬间前向的水平【侧后上方】，稳定观察，看向包围盒中心
+        // 注视点平滑跟随(第1段瞬间对准座舱，之后缓动)
+        if (!_ejCamInited) { vec3.copy(_ejCamCenter, targetCenter); _ejCamInited = true; }
+        var cLerp = inClose ? 0.25 : 0.06;
+        vec3.lerp(_ejCamCenter, _ejCamCenter, targetCenter, cLerp);
+
+        // 距离平滑逼近目标(第2段慢速拉远，营造缓缓推远)
+        var dLerp = inClose ? 0.2 : 0.05;
+        _camDist += (targetDist - _camDist) * dLerp;
+        var center = _ejCamCenter;
+
+        // 相机方向：弹射瞬间前向的水平【侧后上方】，稳定观察，看向注视点
         var fwdFlat = vec3.fromValues(_ejFwd[0], 0, _ejFwd[2]);
         if (vec3.length(fwdFlat) < 1e-4) vec3.set(fwdFlat, 0, 0, -1);
         vec3.normalize(fwdFlat, fwdFlat);
@@ -625,7 +664,7 @@ App.AirCombat = (function () {
             if (!_started) return;
             _update(gl, dt);
             _syncPlaneToGlobals();
-            _updateCameras();
+            _updateCameras(dt);
             // 雾以飞机(≈主相机)位置为中心，随飞行移动，远处地形持续融入天空
             if (App.InfiniteTerrain.setFog) App.InfiniteTerrain.setFog(true, _pos);
             // 云层跟随飞机 + 推进浮动动画
@@ -649,13 +688,16 @@ App.AirCombat = (function () {
 
         // ── 弹射逃生：供 learnOpenGLES 渲染分部件用 ──
         isEjecting: function () { return _phase === 'ejecting' || _phase === 'chute'; },
-        // 某弹射件(canopy/seat/pilot)当前的世界模型矩阵；未弹射或该件不显示时返回 null。
+        // 某弹射件(canopy/seat/pilot)当前的世界模型矩阵；未弹射或该件仍随机身时返回 null。
         // localCenter 由渲染侧从该部件包围盒中心传入(模型局部坐标)。
         getEjectPartMatrix: function (ejectType, localCenter) {
             if (_phase !== 'ejecting' && _phase !== 'chute') return null;
             if (ejectType === 'canopy') {
+                // 座舱盖从第1段就脱离
                 return _ejectPartMatrix(_canopy.pos, _canopy.spin, [1, 0.3, 0], localCenter);
             }
+            // 座椅/飞行员在座舱盖弹飞段仍在机舱里(随机身画)，返回 null 让其走机身路径
+            if (_ejT < CANOPY_PHASE_T) return null;
             if (ejectType === 'seat') {
                 return _ejectPartMatrix(_seat.pos, _seat.spin, [1, 0, 0.2], localCenter);
             }
