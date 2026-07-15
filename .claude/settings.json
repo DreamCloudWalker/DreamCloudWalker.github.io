@@ -72,7 +72,9 @@
       "Bash(ls *.py *.npz)",
       "Bash(python -c \"import numpy as np; d=np.load\\('tiny_nerf_data.npz'\\); [print\\(k, d[k].shape, d[k].dtype\\) for k in d.files]\")",
       "Bash(grep -rln \"pcViewer\" --include=\"*.html\" --include=\"*.js\" .)",
-      "Bash(grep -rln \"gsViewer.*pcViewer\\\\|pcViewer.*gsViewer\" .)"
+      "Bash(grep -rln \"gsViewer.*pcViewer\\\\|pcViewer.*gsViewer\" .)",
+      "Bash(node --check scene/ExhaustModule.js)",
+      "Bash(node --check scene/AirCombatModule.js)"
     ],
     "additionalDirectories": [
       "\\tmp"

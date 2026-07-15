@@ -419,6 +419,7 @@ class GLScene extends GLCanvas {
         App.InfiniteTerrain.init(gl, requestRender);
         App.Video.init(gl);
         App.Cloud.init(gl, requestRender);
+        App.Exhaust.init(gl);
         App.Sphere.init(gl);
         App.BlendSort.init(gl);
         App.Mipmap.init(gl);
@@ -475,6 +476,9 @@ class GLScene extends GLCanvas {
         mUVDemoAssistCubeBuffer = updateUVDemoAssistCubeBuffer(gl);
 
         initEntraceBlog();
+
+        // 初始默认显示模型矩阵 Demo，同步高亮对应菜单项
+        highlightDemoMenu('ModelMatrix');
     }
 
     onGLResourcesLoading() {
@@ -2425,7 +2429,21 @@ function postEmbed(target, key, value) {
     }
 }
 
+function highlightDemoMenu(demoId) {
+    // 高亮当前选中的 Demo 菜单项
+    var menuLinks = document.querySelectorAll(".left-menu a[onclick]");
+    for (var i = 0; i < menuLinks.length; i++) {
+        var oc = menuLinks[i].getAttribute("onclick") || "";
+        if (oc.indexOf("switchDemo('" + demoId + "')") !== -1) {
+            menuLinks[i].classList.add("active");
+        } else if (oc.indexOf("switchDemo(") !== -1) {
+            menuLinks[i].classList.remove("active");
+        }
+    }
+}
+
 function switchDemo(demoId) {
+    highlightDemoMenu(demoId);
     var gl = mGLCanvas.getGL();
     App.Video.pauseVideo();
     mNeedDrawGimbal = false;
@@ -4093,6 +4111,8 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         App.InfiniteTerrain.drawLOD(gl, vpAir);
         // 云层：在地形/飞机之后画（半透明叠加）
         if (App.Cloud) App.Cloud.draw(gl, false);
+        // 尾焰：加色发光粒子拖尾（在地形/飞机之后叠加）
+        if (App.Exhaust) App.Exhaust.draw(gl, false);
         // 坠毁：在飞机位置画爆炸 billboard（正对主相机）
         if (!App.AirCombat.isAlive()) {
             App.SpriteSheet.drawAt(gl, vpAir, mVIMatrix, App.AirCombat.getCrashPos(), 12.0, true);
@@ -4271,6 +4291,8 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         App.InfiniteTerrain.drawLOD(gl, vpAirGod);
         // 云层（上帝视角）
         if (App.Cloud) App.Cloud.draw(gl, true);
+        // 尾焰（上帝视角）
+        if (App.Exhaust) App.Exhaust.draw(gl, true);
         if (!App.AirCombat.isAlive()) {
             App.SpriteSheet.drawAt(gl, vpAirGod, mGodVIMatrix, App.AirCombat.getCrashPos(), 12.0, false);
         }
@@ -4318,6 +4340,12 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
     }
     if (mNeedDrawPBRSphere) {
         App.PBRSphere.draw(gl, true);
+    }
+    if (mNeedDrawVolume) {
+        App.Volume.draw(gl, true);
+    }
+    if (mNeedDrawRayTracing) {
+        App.RayTracing.draw(gl, true);
     }
     drawArrays(gl, basicProgram, mAxisBuffer, mAxisVertices.length / 3, mGodViewProjectMatrix, gl.LINES, deltaTime);
     // 坐标轴箭头 + xyz 标注（世界坐标系，与三轴对齐）

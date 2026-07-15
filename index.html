@@ -175,6 +175,12 @@
                 color: var(--accent);
                 border-left-color: var(--accent);
             }
+            .left-menu a.active {
+                background: var(--accent-soft);
+                color: var(--accent);
+                border-left-color: var(--accent);
+                font-weight: 600;
+            }
             .canvas-container {
                 flex: 0 0 auto;
                 position: relative;
@@ -305,6 +311,7 @@
         <script src="scene/TerrainModule.js"></script>
         <script src="scene/VideoModule.js"></script>
         <script src="scene/CloudModule.js"></script>
+        <script src="scene/ExhaustModule.js"></script>
         <script src="scene/PBRModule.js"></script>
         <script src="scene/LightingModule.js"></script>
         <script src="scene/BlendSortModule.js"></script>
@@ -324,7 +331,7 @@
         <script src="scene/InfiniteTerrainModule.js"></script>
         <script src="scene/OctreeModule.js"></script>
         <script src="scene/AirCombatModule.js"></script>
-        <script src="learnOpenGLES.js?v=nr5"></script>
+        <script src="learnOpenGLES.js?v=nr6"></script>
     </head>
 
     <body onload="onSurfaceCreated('glcanvas');"

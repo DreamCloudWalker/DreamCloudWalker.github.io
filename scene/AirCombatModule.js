@@ -75,6 +75,10 @@ App.AirCombat = (function () {
         if (!_alive) {
             // 坠毁：累计时间，到点重生
             _crashT += dt;
+            // 余焰继续推进淡出（不再发射）
+            if (App.Exhaust && App.Exhaust.isEnabled()) {
+                App.Exhaust.update(dt, { alive: false });
+            }
             if (_crashT >= RESPAWN_DELAY) {
                 _reset();
                 _hideCrashTip();
@@ -100,6 +104,14 @@ App.AirCombat = (function () {
         // ── 始终向前飞（按住 Shift 加速）──
         var spd = _boost ? _speed * BOOST_MULT : _speed;
         vec3.scaleAndAdd(_pos, _pos, fwd, spd * dt);
+
+        // ── 尾焰：从喷口喷发发光粒子（存活时发射，喷口姿态跟随机体轴）──
+        if (App.Exhaust && App.Exhaust.isEnabled()) {
+            App.Exhaust.update(dt, {
+                pos: _pos, fwd: fwd, up: up, right: right,
+                boost: _boost, alive: true,
+            });
+        }
 
         // ── 撞地检测：飞机世界高度 vs 地形高度（都用未缩放坐标）──
         // 地形渲染时整体乘了 worldScale，这里把渲染高度换算回未缩放空间比较。
@@ -252,6 +264,8 @@ App.AirCombat = (function () {
                 App.Cloud.setEnabled(true);
                 App.Cloud.update(_pos, 0);
             }
+            // 开启尾焰：飞机尾部喷口的加力火焰拖尾
+            if (App.Exhaust && App.Exhaust.setEnabled) App.Exhaust.setEnabled(true);
         },
         // 每帧：推进飞行 + 写全局飞机变换 + 覆盖相机矩阵
         update: function (gl, dt) {
@@ -283,6 +297,7 @@ App.AirCombat = (function () {
             if (App.InfiniteTerrain.setFog) App.InfiniteTerrain.setFog(false, null);
             if (App.SkyBox && App.SkyBox.setGradientMode) App.SkyBox.setGradientMode(false);
             if (App.Cloud && App.Cloud.setEnabled) App.Cloud.setEnabled(false);
+            if (App.Exhaust && App.Exhaust.setEnabled) App.Exhaust.setEnabled(false);
         },
     };
 })();
