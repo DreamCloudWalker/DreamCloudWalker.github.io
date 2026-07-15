@@ -74,7 +74,9 @@
       "Bash(grep -rln \"pcViewer\" --include=\"*.html\" --include=\"*.js\" .)",
       "Bash(grep -rln \"gsViewer.*pcViewer\\\\|pcViewer.*gsViewer\" .)",
       "Bash(node --check scene/ExhaustModule.js)",
-      "Bash(node --check scene/AirCombatModule.js)"
+      "Bash(node --check scene/AirCombatModule.js)",
+      "Bash(python -)",
+      "Bash(python3 -)"
     ],
     "additionalDirectories": [
       "\\tmp"

@@ -67,6 +67,14 @@ var mChapterTitle = ChapterTitle.CHAPTER_MATRIX;
 var mNeedDrawFighter = true;
 var mRadius = 1.0;
 var mObjectBuffer = [];
+// Su-27（空战 demo 专用）：分部件加载，舵面可独立铰链偏转。仅空战 demo 用它替代 J-15，
+// 其它复用飞机的 demo 仍用 mObjectBuffer(J-15)。每个 part 附带 surfType/hingeAxis/pivot/side 元数据。
+var mSu27Buffer = [];
+var mSu27DiffuseTexture = null;
+var mSu27NormalTexture = null;
+var mSu27MetalTexture = null;
+var mSu27RoughnessTexture = null;
+var mSu27EmissiveTexture = null;
 var mObjectDiffuseTexture = null;
 var mObjectNormalTexture = null;
 var mObjectMetalnessTexture = null;
@@ -400,6 +408,7 @@ class GLScene extends GLCanvas {
 
         // Here's where we call the routine that builds all the objects we'll be drawing.
         initFighterBuffers(gl);
+        initSu27Buffers(gl);   // 空战 demo 专用：分部件 Su-27，舵面可随机动偏转
 
         // texture
         mObjectDiffuseTexture = loadTexture(gl, './texture/J-15_diffuse.jpg', requestRender);
@@ -407,6 +416,16 @@ class GLScene extends GLCanvas {
         mObjectMetalnessTexture = loadTexture(gl, './texture/J-15_metalness.jpg', requestRender);
         mObjectEmissiveTexture = loadTexture(gl, './texture/J-15_emissive.jpg', requestRender);
         mObjectRoughnessTexture = loadTexture(gl, './texture/J-15_roughness.jpg', requestRender);
+        // Su-27 自带漫反射/法线贴图；金属度/粗糙度/自发光复用 J-15 的辅助贴图(避免改 PBR shader)
+        mSu27DiffuseTexture = loadTexture(gl, './texture/Su-27_diffuse.png', requestRender);
+        mSu27NormalTexture = loadTexture(gl, './texture/Su-27_normal.png', requestRender);
+        // 金属度/粗糙度/自发光：Su-27 没有配套 MR 贴图，直接复用 J-15 的会因 UV 不匹配
+        // 采到高金属度(蒙皮≈金属)，PBR 下 diffuse *= (1-metallic) 被压没 → 整机发黑。
+        // 改用 1×1 纯色常量贴图：metallic 取 .b 通道→给低金属(0.1)让漫反射显出，
+        // roughness 取 .g 通道→给中等(0.5)哑光漆面质感；自发光给全黑(不额外发光)。
+        mSu27MetalTexture = createSolidTexture(gl, 0, 0, 25, 255);      // .b=25 → metallic≈0.1
+        mSu27RoughnessTexture = createSolidTexture(gl, 0, 140, 0, 255); // .g=140 → roughness≈0.55
+        mSu27EmissiveTexture = createSolidTexture(gl, 0, 0, 0, 255);    // 不自发光
         mBrdfLutTexture = loadTexture(gl, './texture/brdfLUT.png', requestRender);
         mBackgroundTexture = loadTexture(gl, './texture/bg_sky.jpg', requestRender);
         mTerrainTexture = loadTextureByParams(gl, './texture/terrain.jpg', false, false, false, true, true, requestRender);
@@ -2355,6 +2374,115 @@ function initFighterBuffers(gl) {
     }, onProgress, onError);
 }
 
+// 创建 1×1 纯色贴图（用作常量金属度/粗糙度/自发光贴图，避免改 PBR shader 的 #ifdef）
+function createSolidTexture(gl, r, g, b, a) {
+    var tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+        new Uint8Array([r, g, b, a]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    return tex;
+}
+
+// ── Su-27（空战 demo 专用）分部件加载 ──────────────────────────────────────
+// J-15 是单一网格(整机一坨三角形汤)，无法单独转动舵面。Su-27.obj 把机身/副翼/
+// 平尾(升降舵)/垂尾(方向舵)等拆成了独立 o/g 分组，OBJLoader 会解析成 object.children
+// 里的多个 child(带 .name)。这里按 child 名字识别舵面，为每个舵面算出【铰链枢轴 +
+// 转轴】(枢轴取该部件包围盒的前缘：机头朝 -Z，故前缘在最小 z 处)，渲染时给舵面
+// child 叠加一个绕铰链的局部旋转，由飞行操纵量驱动 → 机动时舵面随动偏转。
+// 模型坐标系与空战模块约定一致：机头 -Z、上 +Y、右翼 +X。
+function initSu27Buffers(gl) {
+    // 舵面分类：名字 → { type, axis, side }
+    //   elevator(平尾/升降舵) 绕 X 轴俯仰；aileron(副翼) 绕 X 轴差动(左右反向)；
+    //   rudder(方向舵) 绕 Y 轴偏航。side: 左 -1 / 右 +1(用于副翼差动)。
+    function classify(name) {
+        var n = (name || '').toLowerCase();
+        var side = n.indexOf('l0') >= 0 || /l\d*$/.test(n) ? -1 : 1;
+        if (n.indexOf('elevator') >= 0) return { type: 'elevator', axis: [1, 0, 0], side: side };
+        if (n.indexOf('aileron')  >= 0) return { type: 'aileron',  axis: [1, 0, 0], side: side };
+        if (n.indexOf('rudder')   >= 0) return { type: 'rudder',   axis: [0, 1, 0], side: side };
+        return null;   // 机身/座舱/发动机等固定件
+    }
+
+    var loader = new THREE.OBJLoader();
+    loader.load('./model/Su-27.obj', function (object) {
+        for (var i = 0; i < object.children.length; i++) {
+            var child = object.children[i];
+            var geo = child.geometry;
+            if (!geo || !geo.attributes || !geo.attributes.position) continue;
+            var vertices = geo.attributes.position;
+            var normals = geo.attributes.normal;
+            var uvCoords = geo.attributes.uv;
+
+            var positionBuffer = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, vertices.array, gl.STATIC_DRAW);
+
+            var normalBuffer = gl.createBuffer();
+            if (normals) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffer);
+                gl.bufferData(gl.ARRAY_BUFFER, normals.array, gl.STATIC_DRAW);
+            }
+
+            var uvBuffer = gl.createBuffer();
+            if (uvCoords) {
+                gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffer);
+                gl.bufferData(gl.ARRAY_BUFFER, uvCoords.array, gl.STATIC_DRAW);
+            }
+
+            // 舵面元数据：铰链枢轴取该部件包围盒前缘(min z)，转轴按类型
+            var surf = classify(child.name);
+            if (surf) {
+                var src = vertices.array;
+                var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+                for (var v = 0; v < src.length; v += 3) {
+                    var x = src[v], y = src[v + 1], z = src[v + 2];
+                    if (x < minX) minX = x; if (x > maxX) maxX = x;
+                    if (y < minY) minY = y; if (y > maxY) maxY = y;
+                    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+                }
+                // 枢轴：翼展/竖向取中点，沿机身方向取前缘(靠机头，z 最小)
+                surf.pivot = [(minX + maxX) / 2, (minY + maxY) / 2, minZ];
+            }
+
+            mSu27Buffer.push({
+                position: positionBuffer,
+                normal: normals ? normalBuffer : null,
+                uv: uvCoords ? uvBuffer : null,
+                drawCnt: vertices.count,
+                surf: surf,          // null=固定件；否则 { type, axis, side, pivot }
+                name: child.name,
+            });
+        }
+        requestRender();
+    }, function () {}, function () {});
+}
+
+// 计算某部件的铰链局部矩阵(在模型局部空间，drawObject 会在缩放之后右乘它)：
+//   Hinge = T(pivot) · R(axis, δ) · T(-pivot)
+// δ 由空战模块的舵面偏角提供；副翼左右差动(乘 side)。非空战或非舵面返回 null。
+function su27PartHingeMatrix(part) {
+    if (!part || !part.surf || !mNeedDrawAirCombat || !App.AirCombat || !App.AirCombat.getSurfaceDeflections) {
+        return null;
+    }
+    var d = App.AirCombat.getSurfaceDeflections();
+    var surf = part.surf;
+    var ang = 0;
+    if (surf.type === 'elevator') ang = d.elevator;
+    else if (surf.type === 'aileron') ang = d.aileron * surf.side;   // 差动
+    else if (surf.type === 'rudder') ang = d.rudder;
+    if (Math.abs(ang) < 1e-5) return null;
+
+    var m = mat4.create();
+    mat4.translate(m, m, surf.pivot);
+    mat4.rotate(m, m, ang, surf.axis);
+    mat4.translate(m, m, [-surf.pivot[0], -surf.pivot[1], -surf.pivot[2]]);
+    return m;
+}
+
 function cullVertex(vertices, indices) {
     var ret = [];
     for (var i = 0; i < indices.length; i++) {
@@ -3655,8 +3783,41 @@ function calcSquareProgress(progress) {
     return progress * progress;
 }
 
+// 绘制战机模型：空战 demo 用分部件的 Su-27(舵面随机动偏转)，其它 demo 仍用 J-15 单一网格。
+// isGodView=true 时画到右侧上帝视角视口。
+function drawFighterModel(gl, deltaTime, isGodView) {
+    // ── 空战：分部件 Su-27，舵面各带铰链矩阵 ──
+    if (mNeedDrawAirCombat && mSu27Buffer.length > 0) {
+        for (var i = 0; i < mSu27Buffer.length; i++) {
+            var part = mSu27Buffer[i];
+            var hinge = su27PartHingeMatrix(part);   // 舵面→铰链矩阵；固定件→null
+            drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), part,
+                mSu27DiffuseTexture, mSu27NormalTexture,
+                mSu27MetalTexture, mSu27RoughnessTexture, mSu27EmissiveTexture,
+                mBrdfLutTexture, mBackgroundTexture, part.drawCnt, deltaTime, false, isGodView, hinge);
+        }
+        return;
+    }
+
+    // ── 其它 demo：J-15 单一网格 ──
+    if (mObjectBuffer.length === 0) return;
+    for (var j = 0; j < mObjectBuffer.length; j++) {
+        if (mUsePhongForFighter) {
+            drawObjectPhong(gl, mPhongLightProgram, mObjectBuffer[j], mObjectDiffuseTexture, isGodView);
+        } else {
+            drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), mObjectBuffer[j], mObjectDiffuseTexture,
+                mObjectNormalTexture, mObjectMetalnessTexture, mObjectRoughnessTexture, mObjectEmissiveTexture,
+                mBrdfLutTexture, mBackgroundTexture, mObjectBuffer[j].drawCnt, deltaTime, false, isGodView);
+        }
+        // 调试模式：实体面之上叠加三角形线框
+        if (mDebugWireframe) {
+            drawFighterWireframe(gl, mObjectBuffer[j], isGodView);
+        }
+    }
+}
+
 // share object's mvp
-function drawObject(gl, pbrLightingProgram, shadowProgram, buffers, 
+function drawObject(gl, pbrLightingProgram, shadowProgram, buffers,
     diffuseTexture, 
     normalTexture, 
     metalnessTexture, 
@@ -3664,7 +3825,7 @@ function drawObject(gl, pbrLightingProgram, shadowProgram, buffers,
     emissiveTexture,
     brdfLutTexture,
     diffuseEnvTexture,
-    drawCount, deltaTime, isDrawShadow, isGodView) {
+    drawCount, deltaTime, isDrawShadow, isGodView, hingeMatrix) {
     // Set the drawing position to the "identity" point, which is the center of the scene.
     mModelMatrix = mat4.create();
     mat4.translate(mModelMatrix,     // destination matrix
@@ -3733,6 +3894,12 @@ function drawObject(gl, pbrLightingProgram, shadowProgram, buffers,
     // mat4.multiply(mModelMatrix, mModelMatrix, mQuatRatateMatrix);
 
     mat4.scale(mModelMatrix, mModelMatrix, [mScaleX, mScaleY, mScaleZ]);
+
+    // 舵面铰链：在模型局部空间(缩放之后)右乘 T(pivot)·R(axis,δ)·T(-pivot)，
+    // 让升降舵/副翼/方向舵绕各自铰链偏转，其余固定件 hingeMatrix 为 null 不受影响。
+    if (hingeMatrix) {
+        mat4.multiply(mModelMatrix, mModelMatrix, hingeMatrix);
+    }
 
     mat4.copy(mMITMatrix, mModelMatrix);
     mat4.invert(mMITMatrix, mMITMatrix);
@@ -4066,21 +4233,9 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
     if (mNeedDrawSkyBox)
         App.SkyBox.draw(gl, false);
 
-    if (mNeedDrawFighter && mObjectBuffer.length > 0 &&
+    if (mNeedDrawFighter &&
         !(mNeedDrawAirCombat && !App.AirCombat.isPlaneVisible())) {
-        for (var i = 0; i < mObjectBuffer.length; i++) {
-            if (mUsePhongForFighter) {
-                drawObjectPhong(gl, mPhongLightProgram, mObjectBuffer[i], mObjectDiffuseTexture, false);
-            } else {
-                drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), mObjectBuffer[i], mObjectDiffuseTexture,
-                    mObjectNormalTexture, mObjectMetalnessTexture, mObjectRoughnessTexture, mObjectEmissiveTexture,
-                    mBrdfLutTexture, mBackgroundTexture, mObjectBuffer[i].drawCnt, deltaTime, false, false);
-            }
-            // 调试模式：实体面之上叠加三角形线框（左窗口 = 主相机）
-            if (mDebugWireframe) {
-                drawFighterWireframe(gl, mObjectBuffer[i], false);
-            }
-        }
+        drawFighterModel(gl, deltaTime, false);
     }
     // draw terrain
     if (mNeedDrawTerrain) {
@@ -4245,21 +4400,9 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
 
     /* draw another screen */
     gl.viewport(mViewportWidth, 0, mViewportWidth, mViewportHeight);
-    if (mNeedDrawFighter && mObjectBuffer.length > 0 &&
+    if (mNeedDrawFighter &&
         !(mNeedDrawAirCombat && !App.AirCombat.isPlaneVisible())) {
-        for (var i = 0; i < mObjectBuffer.length; i++) {
-            if (mUsePhongForFighter) {
-                drawObjectPhong(gl, mPhongLightProgram, mObjectBuffer[i], mObjectDiffuseTexture, true);
-            } else {
-                drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), mObjectBuffer[i], mObjectDiffuseTexture,
-                    mObjectNormalTexture, mObjectMetalnessTexture, mObjectRoughnessTexture, mObjectEmissiveTexture,
-                    mBrdfLutTexture, mBackgroundTexture, mObjectBuffer[i].drawCnt, deltaTime, false, true);
-            }
-            // 调试模式：实体面之上叠加三角形线框（右窗口 = 上帝视角）
-            if (mDebugWireframe) {
-                drawFighterWireframe(gl, mObjectBuffer[i], true);
-            }
-        }
+        drawFighterModel(gl, deltaTime, true);
     }
     if (mNeedDrawSkyBox)
         App.SkyBox.draw(gl, true);

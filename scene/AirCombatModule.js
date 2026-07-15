@@ -46,6 +46,39 @@ App.AirCombat = (function () {
 
     var _keys = {};   // 当前按住的控制键
 
+    // ── 舵面偏角（弧度）──
+    // 由操纵输入平滑驱动、松键回中，供 learnOpenGLES 的 Su-27 分部件铰链使用：
+    //   elevator 升降舵(平尾)随俯仰；aileron 副翼随桶滚(左右差动)；rudder 方向舵随偏航。
+    var _surf = { elevator: 0, aileron: 0, rudder: 0 };
+    var SURF_MAX_ELEV = 0.45;    // 升降舵最大偏角(约26°)
+    var SURF_MAX_AIL  = 0.50;    // 副翼最大偏角
+    var SURF_MAX_RUD  = 0.40;    // 方向舵最大偏角
+    var SURF_RATE     = 6.0;     // 偏转/回中速度(1/秒)，越大越跟手
+
+    // 把某舵面朝目标值平滑逼近（target=0 即回中）
+    function _approach(cur, target, dt) {
+        var d = target - cur;
+        var step = SURF_RATE * dt;
+        if (Math.abs(d) <= step) return target;
+        return cur + (d > 0 ? step : -step);
+    }
+
+    // 每帧更新舵面偏角：按住控制键→偏到最大，松开→回中。
+    // 舵面偏向遵循真实操纵：拉杆(S,爬升)→升降舵后缘上偏(这里取正角)；
+    // 具体正负只影响视觉方向，与相机无关，取与机动一致的直觉方向即可。
+    function _updateSurfaces(dt) {
+        var elevTarget = 0, ailTarget = 0, rudTarget = 0;
+        if (_keys['w']) elevTarget = -SURF_MAX_ELEV;   // 俯冲：升降舵下偏
+        if (_keys['s']) elevTarget =  SURF_MAX_ELEV;   // 爬升：升降舵上偏
+        if (_keys['a']) ailTarget = -SURF_MAX_AIL;     // 左滚
+        if (_keys['d']) ailTarget =  SURF_MAX_AIL;     // 右滚
+        if (_keys['q']) rudTarget =  SURF_MAX_RUD;     // 左偏航
+        if (_keys['e']) rudTarget = -SURF_MAX_RUD;     // 右偏航
+        _surf.elevator = _approach(_surf.elevator, elevTarget, dt);
+        _surf.aileron  = _approach(_surf.aileron,  ailTarget,  dt);
+        _surf.rudder   = _approach(_surf.rudder,   rudTarget,  dt);
+    }
+
     // 把局部向量按当前朝向旋转到世界
     function _rotByOrient(out, local) {
         vec3.transformQuat(out, local, _orient);
@@ -66,6 +99,7 @@ App.AirCombat = (function () {
         _alive = true;
         _crashT = 0;
         _boost = false;
+        _surf.elevator = 0; _surf.aileron = 0; _surf.rudder = 0;
     }
 
     // 每帧推进飞行（dt 秒）。返回当前飞机世界位置供相机/地形流式用。
@@ -75,6 +109,7 @@ App.AirCombat = (function () {
         if (!_alive) {
             // 坠毁：累计时间，到点重生
             _crashT += dt;
+            _updateSurfaces(dt);   // 舵面回中
             // 余焰继续推进淡出（不再发射）
             if (App.Exhaust && App.Exhaust.isEnabled()) {
                 App.Exhaust.update(dt, { alive: false });
@@ -100,6 +135,9 @@ App.AirCombat = (function () {
         // Q/E 偏航（绕机体上轴，较慢）
         if (_keys['q']) _applyBodyRotation(up,  YAW_RATE * dt);
         if (_keys['e']) _applyBodyRotation(up, -YAW_RATE * dt);
+
+        // 舵面偏角平滑跟随操纵输入（Su-27 分部件铰链渲染时读取）
+        _updateSurfaces(dt);
 
         // ── 始终向前飞（按住 Shift 加速）──
         var spd = _boost ? _speed * BOOST_MULT : _speed;
@@ -291,6 +329,8 @@ App.AirCombat = (function () {
         isPlaneVisible: function () { return _alive; },   // 坠毁时藏飞机露爆炸
         isAlive: function () { return _alive; },
         getCrashPos: function () { return _pos; },        // 爆炸 billboard 世界中心
+        // 当前舵面偏角(弧度)，供 Su-27 分部件铰链渲染：{elevator, aileron, rudder}
+        getSurfaceDeflections: function () { return _surf; },
         leave: function () {
             _started = false; _keys = {}; _boost = false; _hideCrashTip();
             // 关闭距离雾、渐变天空和云层，恢复其它 demo 的带云 cubemap 天空盒
