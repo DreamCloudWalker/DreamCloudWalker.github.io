@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="utf-8">
+    <title>骨骼蒙皮动画 · Skeletal Animation (Three.js)</title>
+    <link rel="stylesheet" href="public/webgl.css" type="text/css">
+    <style>
+        body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+               margin: 0; padding: 20px; background: #f4f4f4; color: #222; }
+        h1 { font-size: 20px; margin: 0 0 4px; }
+        .sub { color: #666; font-size: 13px; margin-bottom: 16px; }
+        .layout { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+        #glcanvas { width: 512px; height: 512px; background: #1b2330;
+                    border: 1px solid #ccc; cursor: grab; border-radius: 4px; }
+        #glcanvas:active { cursor: grabbing; }
+        .panel { max-width: 480px; font-size: 14px; line-height: 1.65; }
+        #status { font-family: Consolas, monospace; font-size: 12px; color: #0a6;
+                  margin-top: 8px; min-height: 18px; }
+        .ctrl { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px;
+                padding: 12px 16px; margin-bottom: 12px; }
+        .ctrl h3 { font-size: 14px; margin: 0 0 8px; color: #2c3e50; }
+        .row { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 13px; }
+        .row label { width: 120px; color: #444; }
+        .row input[type=range] { flex: 1; }
+        .row .val { width: 44px; text-align: right; font-family: Consolas, monospace; color: #c0392b; }
+        .hint { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px;
+                padding: 12px 16px; margin-top: 12px; }
+        .hint b { color: #c0392b; }
+        code { background: #eee; padding: 1px 5px; border-radius: 3px; font-size: 12px; }
+        button.act { background: #2c3e50; color: #fff; border: 0; border-radius: 5px;
+                     padding: 6px 14px; cursor: pointer; font-size: 13px; margin: 2px 4px 2px 0; }
+        button.act:hover { background: #3a5069; }
+        button.act.on { background: #c0392b; }
+
+        /* embed 模式：被主教程页面用 iframe(?embed=1) 嵌入时，只保留画布，
+           隐藏标题、导读、控件面板（控件改由主页面提供，经 postMessage 驱动）。 */
+        body.embed { padding: 12px; background: #05060a; }
+        body.embed h1, body.embed .sub, body.embed .panel, body.embed .hint { display: none !important; }
+        body.embed .layout { gap: 0; }
+    </style>
+</head>
+<body>
+    <h1>骨骼蒙皮动画 · Skeletal Animation</h1>
+    <div class="sub">GLTF/GLB 蒙皮网格 + Mixamo 骨骼 + FBX 动作重定向（Three.js r97）</div>
+    <div class="layout">
+        <div>
+            <canvas id="glcanvas" width="512" height="512"></canvas>
+            <div id="status">加载中…</div>
+        </div>
+        <div class="panel">
+            <div class="ctrl">
+                <h3>动作</h3>
+                <div id="clip-buttons"><button class="act on" data-clip="__bind">绑定姿态(T-Pose)</button></div>
+            </div>
+            <div class="ctrl">
+                <h3>控制</h3>
+                <div class="row">
+                    <label>播放速度</label>
+                    <input type="range" id="s-speed" min="0" max="200" step="5" value="100">
+                    <span class="val" id="v-speed">1.00</span>
+                </div>
+                <div class="row">
+                    <label>显示骨架</label>
+                    <input type="checkbox" id="c-skel">
+                </div>
+                <div class="row">
+                    <label>显示蒙皮网格</label>
+                    <input type="checkbox" id="c-mesh" checked>
+                </div>
+            </div>
+            <div class="hint">
+                拖动旋转视角，滚轮缩放。骨架红线是 <b>骨骼层级</b>，网格顶点由骨骼加权驱动（线性混合蒙皮）。
+            </div>
+        </div>
+    </div>
+
+    <script src="public/three/three.js"></script>
+    <script src="public/three/GLTFLoader.js"></script>
+    <script src="public/three/FBXLoader.js"></script>
+    <script src="public/three/TrackballControls.js"></script>
+    <script src="public/libs/inflate.min.js"></script>
+    <script src="skeletalAnimation.js"></script>
+</body>
+</html>

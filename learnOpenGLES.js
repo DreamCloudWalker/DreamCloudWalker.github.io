@@ -335,6 +335,7 @@ var mUIOctree = null;
 var mUIAirCombat = null;
 var mUINeRF = null;
 var mUIGaussianSplat = null;
+var mUISkeletal = null;
 var mUILensFlare = null;
 // language
 var language_pack = {
@@ -2584,6 +2585,51 @@ function postEmbed(target, key, value) {
     }
 }
 
+// 骨骼动画：把控件面板的动作按钮重置为初始态（仅"绑定姿态"）。
+function resetSkelClipButtons() {
+    var box = document.getElementById('id_skel_clips');
+    if (!box) return;
+    box.innerHTML =
+        '<button class="skel-clip-btn on" data-clip="__bind" ' +
+        'onclick="postEmbed(\'skel\',\'clip\',\'__bind\'); skelHighlight(this)">绑定姿态(T-Pose)</button>';
+    // 复位速度/开关控件
+    var sp = document.getElementById('id_skel_speed');
+    if (sp) { sp.value = 100; document.getElementById('id_skel_speed_v').textContent = '1.00'; }
+    var sk = document.getElementById('id_skel_skeleton'); if (sk) sk.checked = false;
+    var me = document.getElementById('id_skel_mesh'); if (me) me.checked = true;
+}
+
+// 骨骼动画：高亮被点击的动作按钮，其余取消高亮。
+function skelHighlight(btn) {
+    var box = document.getElementById('id_skel_clips');
+    if (!box) return;
+    var btns = box.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) btns[i].classList.remove('on');
+    btn.classList.add('on');
+}
+
+// 接收 skeletalAnimation.html(embed) 加载完成后回传的动作列表，动态补齐控件面板按钮。
+window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (!d || !d.__embedReport || d.target !== 'skel') return;
+    var box = document.getElementById('id_skel_clips');
+    if (!box || !d.clips) return;
+    d.clips.forEach(function (c) {
+        if (box.querySelector('[data-clip="' + c.key + '"]')) return; // 已有则跳过
+        var b = document.createElement('button');
+        b.className = 'skel-clip-btn';
+        b.setAttribute('data-clip', c.key);
+        b.textContent = c.label;
+        b.addEventListener('click', function () { postEmbed('skel', 'clip', c.key); skelHighlight(b); });
+        box.appendChild(b);
+    });
+    // 高亮 embed 页当前正在播放的动作
+    if (d.active) {
+        var act = box.querySelector('[data-clip="' + d.active + '"]');
+        if (act) skelHighlight(act);
+    }
+});
+
 function highlightDemoMenu(demoId) {
     // 高亮当前选中的 Demo 菜单项
     var menuLinks = document.querySelectorAll(".left-menu a[onclick]");
@@ -2761,6 +2807,8 @@ function switchDemo(demoId) {
     document.getElementById("id_gs_demo").style.display = 'none';
     document.getElementById("id_nerf_blog").style.display = 'none';
     document.getElementById("id_gs_blog").style.display = 'none';
+    document.getElementById("id_skel_demo").style.display = 'none';
+    document.getElementById("id_skel_blog").style.display = 'none';
 
     // 统一复位模型/视图/投影矩阵到默认状态，保证每次进入任意 demo 都从「首次进入」的
     // 初始位姿开始。之前 CobraManeuvre 等 demo 会遗留相机位姿与 mCobra*Offset 偏移，
@@ -2977,6 +3025,28 @@ function switchDemo(demoId) {
                 }
                 if (mUIGaussianSplat) mUIGaussianSplat.style.display = 'block';
             }
+            break;
+        case 'SkeletalAnim':
+            // 骨骼蒙皮动画：与 NeRF/GS 同样用 iframe(embed) 承载独立 Three.js 页面
+            // （主平台是 WebGL1 自定义框架，不做硬件蒙皮）。控件走 postEmbed→postMessage。
+            if (_canvasBox) _canvasBox.style.display = 'none';
+            if (_embed) _embed.style.display = '';
+            var _bustSkel = '&t=' + Date.now();
+            if (_embedFrame) { _embedFrame.style.height = '580px'; _embedFrame.src = 'skeletalAnimation.html?embed=1' + _bustSkel; }
+            document.getElementById("id_skel_demo").style.display = 'flex';
+            // 每次进入都重置控件面板的动作按钮到初始态（只留"绑定姿态"），
+            // 等 iframe 加载完成后经 __embedReport 回传实际动作列表再动态补齐。
+            resetSkelClipButtons();
+            if (null == mUISkeletal) {
+                mUISkeletal = document.getElementById("id_skel_blog");
+                var mrSkel = new XMLHttpRequest();
+                mrSkel.open('get', './blog/skeletalAnimation.md', false);
+                mrSkel.send();
+                if (mrSkel.status === 200 && mrSkel.responseText) {
+                    mUISkeletal.innerHTML = new showdown.Converter({ tables: true }).makeHtml(mrSkel.responseText);
+                }
+            }
+            if (mUISkeletal) mUISkeletal.style.display = 'block';
             break;
         case 'Shader':
             resumeMVPMatrix(false);

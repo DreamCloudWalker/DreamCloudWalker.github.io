@@ -284,6 +284,12 @@
             div#id_nerf_demo, div#id_gs_demo {
                 display: none;
             }
+            .skel-clip-btn {
+                background: #eef1f4; border: 1px solid #cbd3db; border-radius: 4px;
+                padding: 3px 10px; cursor: pointer; font-size: 12px; color: #2c3e50;
+            }
+            .skel-clip-btn:hover { background: #dfe6ee; }
+            .skel-clip-btn.on { background: #2c3e50; color: #fff; border-color: #2c3e50; }
             /* showdown 渲染出的表格默认是"裸"的(无边框线)，为 blog 正文里的表格补上边框/分隔线 */
             .main-content table {
                 border-collapse: collapse;
@@ -405,6 +411,11 @@
                             <ul>
                                 <li><a href="#TOC4.1" onclick="switchDemo('LOD')" data-lang="level_of_detail">LOD层次细节</a></li>
                                 <li><a href="#TOC4.2" onclick="switchDemo('Octree')" data-lang="octree_culling">八叉树视锥剔除</a></li>
+                            </ul>
+                        </li>
+                        <li data-lang="animation">动画</li>
+                            <ul>
+                                <li><a href="#TOC4.5" onclick="switchDemo('SkeletalAnim')" data-lang="skeletal_animation">骨骼蒙皮动画</a></li>
                             </ul>
                         </li>
                         <li data-lang="neural_rendering">神经渲染</li>
@@ -1527,6 +1538,26 @@ void main() {
             </div>
         </div>
         <div id="id_gs_blog"></div>
+        <div id="id_skel_demo">
+            <div style="border: 1px solid #cccccc; padding: 8px 12px; display:flex; flex-wrap:wrap; align-items:center; gap:18px;">
+                <span style="display:flex; align-items:center; gap:6px;">
+                    <span data-lang="skel_clip">动作</span>
+                    <span id="id_skel_clips" style="display:inline-flex; flex-wrap:wrap; gap:4px;">
+                        <button class="skel-clip-btn on" data-clip="__bind" onclick="postEmbed('skel','clip','__bind'); skelHighlight(this)" data-lang="skel_bindpose">绑定姿态(T-Pose)</button>
+                    </span>
+                </span>
+                <span style="display:flex; align-items:center; gap:6px;">
+                    <span data-lang="skel_speed">播放速度</span>
+                    <input type="range" id="id_skel_speed" min="0" max="200" step="5" value="100" style="width:110px;"
+                           oninput="document.getElementById('id_skel_speed_v').textContent=(this.value/100).toFixed(2); postEmbed('skel','speed',this.value/100)"/>
+                    <span id="id_skel_speed_v" style="width:2.4em;">1.00</span>
+                </span>
+                <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" id="id_skel_skeleton" onchange="postEmbed('skel','skeleton',this.checked)"/><span data-lang="skel_show_skel">显示骨架</span></label>
+                <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" id="id_skel_mesh" checked onchange="postEmbed('skel','mesh',this.checked)"/><span data-lang="skel_show_mesh">显示蒙皮网格</span></label>
+                <span style="font-size:smaller; color:#888; flex-basis:100%;" data-lang="skel_hint">拖动旋转视角，滚轮缩放。GLB 蒙皮模型 + Mixamo 骨骼；.fbx 动作经骨骼名重定向后由 AnimationMixer 驱动线性混合蒙皮。</span>
+            </div>
+        </div>
+        <div id="id_skel_blog"></div>
         <div id="id_yuv_video">
             <div>
                 <button style="display:block; width: 200px; height: 30px" onclick="updateYUVVideoShader()" data-lang="compile_and_run">编译并运行</button>
