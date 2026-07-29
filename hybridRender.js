@@ -79,6 +79,8 @@ let groundY = 0;                    // 地面高度（运行时取自 level.grou
 // 时曾缩到 0.567，现改用鲁棒包围盒、场景恢复正常大小，角色也随之恢复到 ~1.6m）。
 const charRadius = 0.0825;          // 角色水平碰撞半径（圆柱），缩小 4 倍
 const charHeight = 0.4;             // 角色高度（相机瞄准与碰撞胶囊高度用），缩小 4 倍
+// 地面相对容纳盒底面的抬高量：把可站立地面抬高半个角色身高（盒底偏高/有底噪时更贴合）。
+const GROUND_LIFT = charHeight * 0.5;
 let sceneScale = 1;                 // 场景归一化缩放系数（computeSceneTransform 里算出）
 let sceneTransform = null;          // {rotX, scale, offset:[x,y,z]}：点云 raw→世界的统一变换
 let gaussianPoints = null;          // 解码出的高斯中心点云（raw 局部空间，Float32Array）
@@ -89,8 +91,8 @@ let moveSpeed = 1.0;                // 移动速度倍率（基准 2.5 m/s）
 let showCollider = false;
 let curClip = 'Idle';
 
-// 相机（第三人称轨道跟随）
-let camYaw = 2.4, camPitch = 0.35, camDist = 4.0;
+// 相机（第三人称轨道跟随）。初始相机距离 = 2 个角色高度（贴近角色的近景取景）。
+let camYaw = 1.5, camPitch = 0.35, camDist = 2.5 * charHeight;
 let dragging = false, lastX = 0, lastY = 0;
 
 // 编辑模式：相机脱离角色、自由飞行，可视化调整地面/碰撞盒。
@@ -366,11 +368,15 @@ function generateContainerFromBounds() {
     const hx = Math.max(0.5, (b.maxX - b.minX) / 2);
     const hy = Math.max(0.5, (b.maxY - b.minY) / 2);
     const hz = Math.max(0.5, (b.maxZ - b.minZ) / 2);
+    // 出生点默认在盒中心，再沿 +X 挪两个角色身高（更贴近走廊入口的取景），
+    // 并夹到盒内壁避免越界。
+    const spawnX = Math.min(cx + charHeight * 2, b.maxX - charRadius);
     return {
         v: LEVEL_VERSION,
         groundY: +b.minY.toFixed(3),
-        spawn: [+cx.toFixed(2), +cz.toFixed(2)],
-        spawnYaw: 180,
+        // spawn: [+spawnX.toFixed(2), +cz.toFixed(2)],
+        spawn: [-1.3, -1.3],
+        spawnYaw: 90,
         boxes: [{
             name: '容纳盒',
             kind: 'container',
@@ -589,7 +595,7 @@ function rebuildColliderVisuals() {
 function syncGroundToContainer() {
     const con = colliders.find(c => c.kind === 'container');
     if (!con) return;
-    const floor = con.min[1];
+    const floor = con.min[1] + GROUND_LIFT;   // 盒底之上再抬高半个角色身高
     level.groundY = groundY = +floor.toFixed(3);
     if (groundPlane) groundPlane.setLocalPosition(0, groundY, 0);
     if (E('e-ground'))   E('e-ground').value = groundY;
@@ -809,6 +815,7 @@ function onUpdate(dt) {
         if (want !== curClip) playClip(want);
     }
 
+    // console.log('pos', px.toFixed(2), py.toFixed(2), pz.toFixed(2), 'velY', velY.toFixed(2), 'onGround', onGround, 'clip', curClip);
     updateCamera(px, py, pz);
 }
 
