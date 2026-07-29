@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="utf-8">
+    <title>混合渲染器 · 3DGS 场景 + 骨骼角色 + 碰撞（PlayCanvas）</title>
+    <link rel="stylesheet" href="public/webgl.css" type="text/css">
+    <style>
+        body { font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+               margin: 0; padding: 20px; background: #f4f4f4; color: #222; }
+        h1 { font-size: 20px; margin: 0 0 4px; }
+        .sub { color: #666; font-size: 13px; margin-bottom: 16px; }
+        .layout { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+        #pccanvas { width: 640px; height: 480px; background: #05060a; display: block;
+                    border: 1px solid #ccc; border-radius: 4px; outline: none; }
+        .panel { max-width: 470px; font-size: 14px; line-height: 1.65; }
+        #status { font-family: Consolas, monospace; font-size: 12px; color: #0a6;
+                  margin-top: 8px; min-height: 18px; }
+        .ctrl { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px;
+                padding: 12px 16px; margin-bottom: 12px; }
+        .ctrl h3 { font-size: 14px; margin: 0 0 8px; color: #2c3e50; }
+        .row { display: flex; align-items: center; gap: 10px; margin: 8px 0; font-size: 13px; }
+        .row label { width: 92px; color: #444; }
+        .row input[type=range] { flex: 1; }
+        .note { color: #999; font-size: 12px; }
+        code { background: #eee; padding: 1px 5px; border-radius: 3px; font-size: 12px; }
+        .tag { display: inline-block; background: #1a7f5a; color: #fff; font-size: 11px;
+               padding: 2px 8px; border-radius: 10px; margin-right: 6px; }
+        button.act { background: #2c3e50; color: #fff; border: 0; border-radius: 5px;
+                     padding: 6px 14px; cursor: pointer; font-size: 13px; margin: 2px 4px 2px 0; }
+        button.act:hover { background: #3a5069; }
+        button.act.on { background: #1a7f5a; }
+        .primer { background: #fff; border: 1px solid #e0e0e0; border-radius: 8px;
+                  padding: 4px 22px 18px; margin-bottom: 18px; max-width: 940px; }
+        .primer > summary { cursor: pointer; font-size: 16px; font-weight: 600;
+                  color: #2c3e50; padding: 14px 0 6px; list-style: none; }
+        .primer > summary::before { content: "▸ "; color: #1a7f5a; }
+        .primer[open] > summary::before { content: "▾ "; }
+        .primer h4 { font-size: 15px; color: #1a7f5a; margin: 18px 0 6px; }
+        .primer p { font-size: 14px; line-height: 1.75; margin: 8px 0; }
+        .primer .analogy { background: #eef7f2; border-left: 3px solid #1a7f5a;
+                  padding: 8px 14px; border-radius: 4px; margin: 10px 0; color: #34495e; }
+        .primer table { border-collapse: collapse; margin: 10px 0; font-size: 13px; width: 100%; }
+        .primer th, .primer td { border: 1px solid #e0e0e0; padding: 6px 10px; text-align: left; }
+        .primer th { background: #f7f7f7; }
+        .primer .k { color: #1a7f5a; font-weight: 600; }
+        .warn { background: #fff8e1; border: 1px solid #ffe082; border-radius: 6px;
+                padding: 10px 14px; margin-bottom: 14px; font-size: 13px; color: #6d4c00; }
+        a { color: #2980b9; }
+
+        /* 碰撞编辑器面板 */
+        #editor { border-color: #b8860b; background: #fffdf5; }
+        #editor h3 { color: #8a6d00; }
+        #editor.off { display: none; }
+        #editor .erow { display: flex; align-items: center; gap: 6px; margin: 5px 0; font-size: 12px; }
+        #editor .erow label { width: 66px; color: #555; }
+        #editor .erow input[type=range] { flex: 1; }
+        #editor .erow input[type=number] { width: 62px; font-size: 12px; }
+        #editor select { font-size: 12px; padding: 3px; }
+        #editor textarea { width: 100%; height: 110px; font-family: Consolas, monospace;
+                           font-size: 11px; margin-top: 6px; box-sizing: border-box; }
+        #editor .grp { border-top: 1px dashed #e0d090; margin-top: 8px; padding-top: 6px; }
+        button.eact { background: #b8860b; color: #fff; border: 0; border-radius: 4px;
+                      padding: 4px 10px; cursor: pointer; font-size: 12px; margin: 2px 3px 2px 0; }
+        button.eact:hover { background: #9a7209; }
+        button.eact.danger { background: #c0392b; }
+
+        /* embed 模式：被主教程页面用 iframe(?embed=1) 嵌入时，只保留画布与状态行，
+           隐藏标题、导读、警告、控件面板（控件改由主页面提供，经 postMessage 驱动）。 */
+        body.embed { padding: 12px; background: #05060a; }
+        body.embed h1, body.embed .sub, body.embed .warn,
+        body.embed .primer, body.embed .panel { display: none !important; }
+        body.embed #status { color: #7fdcc0; }
+    </style>
+</head>
+<body>
+    <script>
+        // embed 模式：被主教程页面用 iframe(?embed=1) 嵌入时立刻隐藏标题/导读/控件，只留画布。
+        if (new URLSearchParams(location.search).get('embed') === '1') {
+            document.body.classList.add('embed');
+        }
+    </script>
+    <h1>混合渲染器 <span class="tag">PlayCanvas</span></h1>
+    <div class="sub">3DGS 神经渲染场景 + 骨骼蒙皮角色 + 手写碰撞 · 第三人称走动预览</div>
+
+    <div class="warn">
+        ⚠ 本页用 <b>PlayCanvas 引擎</b>加载真实 3DGS 场景（Venetian Balcony，约 40 万高斯，LOD 流式加载）。
+        首帧解码较大，请稍候。点击画布获得键盘焦点后用 <b>WASD / 方向键</b>移动，<b>空格</b>跳跃。
+    </div>
+
+    <details class="primer" open>
+        <summary>这个 Demo 想教什么？（0 基础导读）</summary>
+
+        <h4>一、什么叫「混合渲染」？</h4>
+        <p>前面的 <a href="gsViewer.html">3DGS 查看器</a> 只是「看」一个神经渲染的静态场景。这一次，我们把三种
+        <b>完全不同的渲染管线</b>塞进<b>同一个场景</b>里，让它们共存：</p>
+        <table>
+            <tr><th>元素</th><th>渲染方式</th><th>特点</th></tr>
+            <tr><td class="k">3DGS 场景</td><td>3DGS 高斯泼溅</td><td>半透明、需按深度排序混合、无三角形</td></tr>
+            <tr><td class="k">角色</td><td>传统网格 + 骨骼蒙皮</td><td>不透明、深度测试、三角形光栅化</td></tr>
+            <tr><td class="k">碰撞代理</td><td>不可见几何盒（从点云自动生成）</td><td>只参与物理，不参与渲染</td></tr>
+        </table>
+        <p>难点在于：3DGS 是<b>半透明排序混合</b>，网格是<b>不透明深度测试</b>，两者的深度要正确合成
+        （角色走到障碍后面要被挡住）。这正是引擎（PlayCanvas）帮我们做好的事——如果全部手写，
+        光深度合成就能写一整篇。</p>
+
+        <h4>二、为什么这次用 PlayCanvas，而不是像 gsViewer 那样手写 WebGPU？</h4>
+        <p>gsViewer 那篇是为了<b>讲清 3DGS 底层原理</b>（自己解码 SOGS、GPU 排序、球谐）。而这一篇的重点
+        是<b>系统集成</b>：加载、深度合成、骨骼动画、物理、相机——用生产级引擎能让这些「开箱即用」，
+        把注意力留给「怎么把它们拼到一起」。两篇正好是「<b>底层手写</b> ↔ <b>引擎集成</b>」的一对。</p>
+
+        <h4>三、3DGS 没有几何，碰撞从哪来？</h4>
+        <p>这是神经渲染的一个<b>本质局限</b>：3DGS 只是一堆<b>带颜色的椭球点</b>，<b>没有任何显式的面/边/体</b>。
+        你能看见栏杆和墙，但物理引擎「摸不到」它——因为根本没有网格可碰。</p>
+        <div class="analogy">🧱 不过高斯本身是<b>带位置的点</b>。本 Demo 在 JS 侧<b>解码出全部高斯的中心点云</b>，
+        再用点云的空间分布<b>自动推断</b>：用高度直方图找可站立地面，用水平「占据网格 + 连通域聚类」
+        把墙/障碍聚成若干<b>轴对齐碰撞盒（AABB）</b>。这样碰撞不必纯靠肉眼手摆。
+        生成的盒子仍可在<b>编辑模式</b>里选中、微调、增删，或点「🔄 从高斯重算碰撞」重来。
+        勾选下方「显示碰撞代理」即可看到它们。</div>
+
+        <h4>四、怎么玩</h4>
+        <p>① 点一下画布 → 用 <b>W/A/S/D 或方向键</b>走动，<b>空格</b>跳。<br>
+        ② 走到<b>墙/障碍</b>那边 → 会被<b>碰撞代理</b>挡住，走不过去。<br>
+        ③ 走到障碍<b>后面</b> → 观察角色被 3DGS 正确遮挡（深度合成）。<br>
+        ④ 勾「显示碰撞代理」→ 看见从点云自动生成的物理盒。</p>
+    </details>
+
+    <div class="layout">
+        <div>
+            <canvas id="pccanvas" width="640" height="480" tabindex="0"></canvas>
+            <div id="status">初始化 PlayCanvas…</div>
+        </div>
+
+        <div class="panel">
+            <div class="ctrl">
+                <h3>① 动作</h3>
+                <div id="clip-buttons">
+                    <button class="act on" data-clip="Idle">站立</button>
+                    <button class="act" data-clip="Walking">行走</button>
+                    <button class="act" data-clip="Running">奔跑</button>
+                    <button class="act" data-clip="Jump">跳跃</button>
+                </div>
+                <div class="note">走动时自动播行走，按住 Shift 前进则奔跑；这里也可手动切换。</div>
+            </div>
+
+            <div class="ctrl">
+                <h3>② 移动速度</h3>
+                <div class="row">
+                    <label>速度</label>
+                    <input type="range" id="s-speed" min="20" max="300" step="10" value="100">
+                    <span class="val" id="v-speed">1.00</span>
+                </div>
+            </div>
+
+            <div class="ctrl">
+                <h3>③ 碰撞代理</h3>
+                <label style="font-size:13px; cursor:pointer">
+                    <input type="checkbox" id="c-collider"> 显示碰撞代理（不可见的物理盒）</label>
+                <div class="note">3DGS 无几何，物理靠从点云自动生成、可再手工微调的这些盒子。勾选看它们在哪。</div>
+            </div>
+
+            <div class="ctrl">
+                <h3>④ 角色</h3>
+                <label style="font-size:13px; cursor:pointer">
+                    <input type="checkbox" id="c-char" checked> 显示角色</label>
+            </div>
+
+            <div class="ctrl">
+                <h3>⑤ 碰撞编辑器</h3>
+                <button class="act" id="btn-edit">🛠 进入编辑模式</button>
+                <div class="note">3DGS 无几何，真实地面/墙体只能肉眼对齐。编辑模式下相机自由飞行
+                    （<code>WASD</code> 平移、<code>Q/E</code> 升降、<code>Shift</code> 加速、拖拽转视角）。
+                    选中盒后可<b>直接拖动盒上的彩色箭头</b>（红=X 绿=Y 蓝=Z）拉伸六个面，或用下方滑块精调；
+                    默认「容纳盒」表示可行走空间（盒内可走、盒底=地面、四壁挡人），改动实时保存到浏览器。</div>
+            </div>
+
+            <div class="ctrl off" id="editor">
+                <h3>碰撞盒编辑</h3>
+
+                <div class="erow">
+                    <label>地面 Y</label>
+                    <input type="range" id="e-ground" min="-4" max="4" step="0.02" value="0">
+                    <input type="number" id="e-ground-n" step="0.02" value="0">
+                </div>
+
+                <div class="grp">
+                    <div class="erow">
+                        <label>选择盒</label>
+                        <select id="e-select"></select>
+                        <button class="eact" id="e-add">＋新增</button>
+                        <button class="eact danger" id="e-del">删除</button>
+                    </div>
+                    <div class="erow"><label>中心 X</label><input type="range" id="e-cx" min="-12" max="12" step="0.05"><input type="number" id="e-cx-n" step="0.05"></div>
+                    <div class="erow"><label>中心 Y</label><input type="range" id="e-cy" min="-4" max="8" step="0.05"><input type="number" id="e-cy-n" step="0.05"></div>
+                    <div class="erow"><label>中心 Z</label><input type="range" id="e-cz" min="-12" max="12" step="0.05"><input type="number" id="e-cz-n" step="0.05"></div>
+                    <div class="erow"><label>半宽 X</label><input type="range" id="e-hx" min="0.05" max="10" step="0.05"><input type="number" id="e-hx-n" step="0.05"></div>
+                    <div class="erow"><label>半高 Y</label><input type="range" id="e-hy" min="0.05" max="6" step="0.05"><input type="number" id="e-hy-n" step="0.05"></div>
+                    <div class="erow"><label>半深 Z</label><input type="range" id="e-hz" min="0.05" max="10" step="0.05"><input type="number" id="e-hz-n" step="0.05"></div>
+                </div>
+
+                <div class="grp">
+                    <button class="eact" id="e-spawn">把出生点设到相机脚下</button>
+                    <button class="eact" id="e-goto">相机飞到角色</button>
+                </div>
+
+                <div class="grp">
+                    <button class="eact" id="e-regen">🔄 从高斯重算碰撞</button>
+                    <button class="eact" id="e-export">导出配置 JSON</button>
+                    <button class="eact danger" id="e-reset">重置为默认</button>
+                    <textarea id="e-json" readonly placeholder="「从高斯重算碰撞」按点云自动生成；「导出配置 JSON」可复制内容回填进 hybridRender.js"></textarea>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script type="module" src="hybridRender.js?v=20260730b"></script>
+</body>
+</html>

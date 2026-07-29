@@ -336,6 +336,7 @@ var mUIAirCombat = null;
 var mUINeRF = null;
 var mUIGaussianSplat = null;
 var mUISkeletal = null;
+var mUIHybrid = null;
 var mUILensFlare = null;
 // language
 var language_pack = {
@@ -2608,6 +2609,29 @@ function skelHighlight(btn) {
     btn.classList.add('on');
 }
 
+// 混合渲染器：高亮被点击的动作按钮（按钮组是同级兄弟，取父节点内所有 button）。
+function skelHighlight2(btn) {
+    var group = btn.parentNode;
+    if (!group) return;
+    var btns = group.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) btns[i].classList.remove('on');
+    btn.classList.add('on');
+}
+
+// 混合渲染器：每次进入把控件面板复位（动作高亮回「行走」、速度回 1.0、开关归位）。
+function resetHybridControls() {
+    var demo = document.getElementById('id_hybrid_demo');
+    if (!demo) return;
+    var btns = demo.querySelectorAll('button[data-clip]');
+    for (var i = 0; i < btns.length; i++) {
+        btns[i].classList.toggle('on', btns[i].getAttribute('data-clip') === 'Walking');
+    }
+    var sp = document.getElementById('id_hybrid_speed');
+    if (sp) { sp.value = 100; document.getElementById('id_hybrid_speed_v').textContent = '1.00'; }
+    var col = document.getElementById('id_hybrid_collider'); if (col) col.checked = false;
+    var ch = document.getElementById('id_hybrid_char'); if (ch) ch.checked = true;
+}
+
 // 接收 skeletalAnimation.html(embed) 加载完成后回传的动作列表，动态补齐控件面板按钮。
 window.addEventListener('message', function (e) {
     var d = e.data;
@@ -2809,6 +2833,8 @@ function switchDemo(demoId) {
     document.getElementById("id_gs_blog").style.display = 'none';
     document.getElementById("id_skel_demo").style.display = 'none';
     document.getElementById("id_skel_blog").style.display = 'none';
+    document.getElementById("id_hybrid_demo").style.display = 'none';
+    document.getElementById("id_hybrid_blog").style.display = 'none';
 
     // 统一复位模型/视图/投影矩阵到默认状态，保证每次进入任意 demo 都从「首次进入」的
     // 初始位姿开始。之前 CobraManeuvre 等 demo 会遗留相机位姿与 mCobra*Offset 偏移，
@@ -3047,6 +3073,27 @@ function switchDemo(demoId) {
                 }
             }
             if (mUISkeletal) mUISkeletal.style.display = 'block';
+            break;
+        case 'HybridRender':
+            // 混合渲染器：同样用 iframe(embed) 承载独立 PlayCanvas 页面。
+            // 3DGS 场景 + 骨骼角色 + 手写碰撞，第三人称走动。控件走 postEmbed→postMessage。
+            if (_canvasBox) _canvasBox.style.display = 'none';
+            if (_embed) _embed.style.display = '';
+            var _bustHybrid = '&t=' + Date.now();
+            if (_embedFrame) { _embedFrame.style.height = '520px'; _embedFrame.src = 'hybridRender.html?embed=1' + _bustHybrid; }
+            document.getElementById("id_hybrid_demo").style.display = 'flex';
+            // 复位控件面板：动作高亮回到「行走」，速度/开关归位。
+            resetHybridControls();
+            if (null == mUIHybrid) {
+                mUIHybrid = document.getElementById("id_hybrid_blog");
+                var mrHybrid = new XMLHttpRequest();
+                mrHybrid.open('get', './blog/hybridRender.md', false);
+                mrHybrid.send();
+                if (mrHybrid.status === 200 && mrHybrid.responseText) {
+                    mUIHybrid.innerHTML = new showdown.Converter({ tables: true }).makeHtml(mrHybrid.responseText);
+                }
+            }
+            if (mUIHybrid) mUIHybrid.style.display = 'block';
             break;
         case 'Shader':
             resumeMVPMatrix(false);

@@ -284,6 +284,9 @@
             div#id_nerf_demo, div#id_gs_demo {
                 display: none;
             }
+            div#id_skel_demo, div#id_hybrid_demo {
+                display: none;
+            }
             .skel-clip-btn {
                 background: #eef1f4; border: 1px solid #cbd3db; border-radius: 4px;
                 padding: 3px 10px; cursor: pointer; font-size: 12px; color: #2c3e50;
@@ -422,6 +425,7 @@
                             <ul>
                                 <li><a href="#TOC4.3" onclick="switchDemo('NeRF')" data-lang="nerf">神经辐射场(NeRF)</a></li>
                                 <li><a href="#TOC4.4" onclick="switchDemo('GaussianSplat')" data-lang="gaussian_splat">高斯泼溅(3DGS)</a></li>
+                                <li><a href="#TOC4.6" onclick="switchDemo('HybridRender')" data-lang="hybrid_render">混合渲染器</a></li>
                             </ul>
                         </li>
                         <li data-lang="works">作品</li>
@@ -1558,6 +1562,29 @@ void main() {
             </div>
         </div>
         <div id="id_skel_blog"></div>
+        <div id="id_hybrid_demo">
+            <div style="border: 1px solid #cccccc; padding: 8px 12px; display:flex; flex-wrap:wrap; align-items:center; gap:18px;">
+                <span style="display:flex; align-items:center; gap:6px;">
+                    <span data-lang="hybrid_clip">动作</span>
+                    <span style="display:inline-flex; flex-wrap:wrap; gap:4px;">
+                        <button class="skel-clip-btn on" data-clip="Idle" onclick="postEmbed('hybrid','clip','Idle'); skelHighlight2(this)" data-lang="hybrid_idle">站立</button>
+                        <button class="skel-clip-btn" data-clip="Walking" onclick="postEmbed('hybrid','clip','Walking'); skelHighlight2(this)" data-lang="hybrid_walking">行走</button>
+                        <button class="skel-clip-btn" data-clip="Running" onclick="postEmbed('hybrid','clip','Running'); skelHighlight2(this)" data-lang="hybrid_running">奔跑</button>
+                        <button class="skel-clip-btn" data-clip="Jump" onclick="postEmbed('hybrid','clip','Jump'); skelHighlight2(this)" data-lang="hybrid_jump">跳跃</button>
+                    </span>
+                </span>
+                <span style="display:flex; align-items:center; gap:6px;">
+                    <span data-lang="hybrid_speed">移动速度</span>
+                    <input type="range" id="id_hybrid_speed" min="20" max="300" step="10" value="100" style="width:110px;"
+                           oninput="document.getElementById('id_hybrid_speed_v').textContent=(this.value/100).toFixed(2); postEmbed('hybrid','speed',this.value/100)"/>
+                    <span id="id_hybrid_speed_v" style="width:2.4em;">1.00</span>
+                </span>
+                <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" id="id_hybrid_collider" onchange="postEmbed('hybrid','collider',this.checked)"/><span data-lang="hybrid_show_collider">显示碰撞代理</span></label>
+                <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" id="id_hybrid_char" checked onchange="postEmbed('hybrid','char',this.checked)"/><span data-lang="hybrid_show_char">显示角色</span></label>
+                <span style="font-size:smaller; color:#888; flex-basis:100%;" data-lang="hybrid_hint">点击画面获得焦点，用 WASD/方向键移动，空格跳跃，拖动旋转视角，滚轮缩放。3DGS 场景无几何，碰撞靠手工摆的不可见代理盒；这是「底层手写(WebGPU)↔引擎集成(PlayCanvas)」的对照篇。</span>
+            </div>
+        </div>
+        <div id="id_hybrid_blog"></div>
         <div id="id_yuv_video">
             <div>
                 <button style="display:block; width: 200px; height: 30px" onclick="updateYUVVideoShader()" data-lang="compile_and_run">编译并运行</button>
