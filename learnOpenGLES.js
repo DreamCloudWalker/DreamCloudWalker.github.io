@@ -175,6 +175,8 @@ var mNeedDrawPBRSphere = false;
 var mNeedDrawVolume = false;
 var mNeedDrawRayTracing = false;
 var mNeedDrawFractal = false;
+var mNeedDrawHDR = false;
+var mUIHDR = null;
 var mNeedDrawGeomShader = false;
 var mNeedDrawTessellation = false;
 var mNeedDrawEnvMap = false;
@@ -454,6 +456,7 @@ class GLScene extends GLCanvas {
         App.Volume.init(gl);
         App.RayTracing.init(gl);
         App.Fractal.init(gl);
+        App.Hdr.init(gl);
         App.GeometryShader.init(gl);
         App.Tessellation.init(gl);
         App.EnvMap.init(gl);
@@ -2687,6 +2690,7 @@ function switchDemo(demoId) {
     mNeedDrawVolume = false;
     mNeedDrawRayTracing = false;
     mNeedDrawFractal = false;
+    mNeedDrawHDR = false;
     mNeedDrawGeomShader = false;
     mNeedDrawTessellation = false;
     mNeedDrawEnvMap = false;
@@ -2726,6 +2730,7 @@ function switchDemo(demoId) {
     document.getElementById("id_volume_demo").style.display = 'none';
     document.getElementById("id_rt_demo").style.display = 'none';
     document.getElementById("id_fractal_demo").style.display = 'none';
+    document.getElementById("id_hdr_demo").style.display = 'none';
     document.getElementById("id_geomshader_demo").style.display = 'none';
     document.getElementById("id_tessellation_demo").style.display = 'none';
     document.getElementById("id_envmap_demo").style.display = 'none';
@@ -2770,6 +2775,9 @@ function switchDemo(demoId) {
     }
     if (null != mUIFractal) {
         mUIFractal.style.display = 'none';
+    }
+    if (null != mUIHDR) {
+        mUIHDR.style.display = 'none';
     }
     if (null != mUIGeomShader) {
         mUIGeomShader.style.display = 'none';
@@ -3348,6 +3356,24 @@ function switchDemo(demoId) {
                 mUIFractal.innerHTML = htmlContent;
             }
             mUIFractal.style.display = 'block';
+            break;
+        case 'HDR':
+            mNeedDrawHDR = true;
+            resumeMVPMatrix(false);
+            document.getElementById("id_hdr_demo").style.display = 'flex';
+            updateHdrOptions();   // 用当前控件值初始化 exposure/算子/gamma
+            updateHdrMode();     // 按当前模式（程序化/真实图片）加载 HDR 图
+            if (null == mUIHDR) {
+                mUIHDR = document.getElementById("id_hdr_blog");
+                var markdownReader = new XMLHttpRequest();
+                markdownReader.open('get', './blog/hdr.md', false);
+                markdownReader.send();
+
+                let convertor = new showdown.Converter();
+                let htmlContent = convertor.makeHtml(markdownReader.responseText);
+                mUIHDR.innerHTML = htmlContent;
+            }
+            mUIHDR.style.display = 'block';
             break;
         case 'GeomShader':
             mNeedDrawGeomShader = true;
@@ -4470,6 +4496,10 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
     }
     if (mNeedDrawFractal) {
         App.Fractal.draw(gl, false);
+    }
+    if (mNeedDrawHDR) {
+        App.Hdr.draw(gl, false);
+        requestRender();   // 光源呼吸动画，需要持续重绘
     }
     if (mNeedDrawGeomShader) {
         App.GeometryShader.draw(gl, false);
