@@ -180,6 +180,7 @@ var mUIHDR = null;
 var mNeedDrawGeomShader = false;
 var mNeedDrawTessellation = false;
 var mNeedDrawEnvMap = false;
+var mNeedDrawStencil = false;   // 模板测试 demo：飞机 + 墙 + 被遮部分描边
 var mSphereBuffer = null;
 // draw axis
 var mAxisVertices = [];
@@ -332,6 +333,7 @@ var mUIFractal = null;
 var mUIGeomShader = null;
 var mUITessellation = null;
 var mUIEnvMap = null;
+var mUIStencil = null;
 var mUILOD = null;
 var mUIOctree = null;
 var mUIAirCombat = null;
@@ -460,6 +462,7 @@ class GLScene extends GLCanvas {
         App.GeometryShader.init(gl);
         App.Tessellation.init(gl);
         App.EnvMap.init(gl);
+        App.Stencil.init(gl);
 
         // init shader
         updateBackgroundShader();
@@ -2694,6 +2697,7 @@ function switchDemo(demoId) {
     mNeedDrawGeomShader = false;
     mNeedDrawTessellation = false;
     mNeedDrawEnvMap = false;
+    mNeedDrawStencil = false;
     mUsePhongForFighter = false;
     mNeedDrawFighter = false;
     mNeedDrawBackground = false;
@@ -2734,6 +2738,7 @@ function switchDemo(demoId) {
     document.getElementById("id_geomshader_demo").style.display = 'none';
     document.getElementById("id_tessellation_demo").style.display = 'none';
     document.getElementById("id_envmap_demo").style.display = 'none';
+    document.getElementById("id_stencil_demo").style.display = 'none';
     document.getElementById("id_lod_demo").style.display = 'none';
     document.getElementById("id_octree_demo").style.display = 'none';
     document.getElementById("id_aircombat_demo").style.display = 'none';
@@ -2787,6 +2792,9 @@ function switchDemo(demoId) {
     }
     if (null != mUIEnvMap) {
         mUIEnvMap.style.display = 'none';
+    }
+    if (null != mUIStencil) {
+        mUIStencil.style.display = 'none';
     }
     if (null != mUILOD) {
         mUILOD.style.display = 'none';
@@ -3303,6 +3311,29 @@ function switchDemo(demoId) {
             mNeedDrawBackground = true;
             mNeedDrawSkyBox = true;
             document.getElementById("id_per_vertex_or_frag_lighting").style.display = 'flex';
+            break;
+        case 'Stencil':
+            mNeedDrawFighter = true;
+            mNeedDrawBackground = true;
+            mNeedDrawSkyBox = true;
+            mUsePhongForFighter = true;   // 用 Phong 画飞机实体，和描边单色壳形成对比
+            mNeedDrawStencil = true;
+            resumeMVPMatrix(false);
+            document.getElementById("id_stencil_demo").style.display = 'flex';
+            // 同步 UI 复选框到模块状态
+            var _stencilCb = document.getElementById('id_stencil_enable');
+            if (_stencilCb) App.Stencil.setEnableStencil(_stencilCb.checked);
+            if (null == mUIStencil) {
+                mUIStencil = document.getElementById("id_stencil_blog");
+                var markdownReader = new XMLHttpRequest();
+                markdownReader.open('get', './blog/stencilTest.md', false);
+                markdownReader.send();
+
+                let convertor = new showdown.Converter();
+                let htmlContent = convertor.makeHtml(markdownReader.responseText);
+                mUIStencil.innerHTML = htmlContent;
+            }
+            mUIStencil.style.display = 'block';
             break;
         case 'Light':
             mNeedDrawFighter = true;
@@ -4436,6 +4467,11 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         !(mNeedDrawAirCombat && !App.AirCombat.isPlaneVisible() && !App.AirCombat.isEjecting())) {
         drawFighterModel(gl, deltaTime, false);
     }
+    // 模板测试 demo：飞机实体画完后，画墙（写模板）再画被遮部分的描边
+    if (mNeedDrawStencil) {
+        App.Stencil.drawWall(gl, false);
+        App.Stencil.drawOutline(gl, false);
+    }
     // draw terrain
     if (mNeedDrawTerrain) {
         App.Terrain.draw(gl, deltaTime, false, false);
@@ -4613,6 +4649,11 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
     if (mNeedDrawFighter &&
         !(mNeedDrawAirCombat && !App.AirCombat.isPlaneVisible() && !App.AirCombat.isEjecting())) {
         drawFighterModel(gl, deltaTime, true);
+    }
+    // 模板测试 demo：上帝视口同样画墙 + 描边
+    if (mNeedDrawStencil) {
+        App.Stencil.drawWall(gl, true);
+        App.Stencil.drawOutline(gl, true);
     }
     if (mNeedDrawSkyBox)
         App.SkyBox.draw(gl, true);

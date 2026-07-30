@@ -247,6 +247,9 @@
             div#id_lightdemo {
                 display: none;
             }
+            div#id_stencil_demo {
+                display: none;
+            }
             div#id_per_vertex_or_frag_lighting {
                 display: none;
             }
@@ -342,6 +345,7 @@
         <script src="scene/GeometryShaderModule.js"></script>
         <script src="scene/TessellationModule.js"></script>
         <script src="scene/EnvMapModule.js"></script>
+        <script src="scene/StencilModule.js"></script>
         <script src="scene/InfiniteTerrainModule.js"></script>
         <script src="scene/OctreeModule.js"></script>
         <script src="scene/AirCombatModule.js"></script>
@@ -399,6 +403,10 @@
                                 <li><a href="#TOC2.6" onclick="switchDemo('HDR')" data-lang="hdr">HDR</a></li>
                             </ul>
                         </li>
+                        <li data-lang="stencil_test">模板测试</li>
+                            <ul>
+                                <li><a href="#TOC2.7" onclick="switchDemo('Stencil')" data-lang="stencil_outline">模板遮罩描边</a></li>
+                            </ul>
                         <li data-lang="lighting">光照</li>
                             <ul>
                                 <li><a href="#TOC3.1" onclick="switchDemo('Light')" data-lang="basic_light">基本光照</a></li>
@@ -1049,6 +1057,22 @@ void main() {
                 <br><br><label>Interpolation Quaternion = quat.fromEuler(0,   0,   0) = </label><label id="id_cobra_interpolate_quat">[0, 0, 0, 1]</label>
             </div>
         </div>
+        <div id="id_stencil_demo">
+            <div>
+                <h5 style="width: var(--sidebar-width); background: #ffffff" data-lang="stencil_test">模板测试<br><br>
+                    <label>
+                        <input type="checkbox" id="id_stencil_enable" checked onchange="updateStencilSwitch()"/>
+                        <span data-lang="stencil_enable">启用模板测试</span>
+                    </label>
+                    <br><br>
+                    <span data-lang="stencil_tip" style="font-weight: normal; font-size: 13px; color: #555;">
+                        勾选后，被墙遮住的飞机部分会用模板遮罩透出绿色描边；<br>
+                        取消勾选则退回普通深度测试，描边会被墙一起挡掉。
+                    </span>
+                </h5>
+            </div>
+        </div>
+        <div id="id_stencil_blog"></div>
         <div id="id_lightdemo">
             <div>
             <button style="display:block; width: 200px; height: 30px" onclick="updateLightShader('lightDemo')" data-lang="compile_and_run">编译并运行</button>

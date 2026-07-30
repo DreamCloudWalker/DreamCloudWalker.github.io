@@ -15,7 +15,9 @@ class GLCanvas {
         instance = this;
         let gl = null;
         try {
-            gl = glView.getContext('webgl', {antialias:true});
+            // stencil:true —— 申请模板缓冲，供「模板测试」demo 做遮罩描边。
+            // WebGL 默认不分配 stencil buffer，不加这个标志 gl.enable(gl.STENCIL_TEST) 会无效。
+            gl = glView.getContext('webgl', {antialias:true, stencil:true});
             // getContext 在失败时返回 null（不抛异常），例如 GPU 进程刚复位、
             // 浏览器暂时拒绝创建上下文时。此时必须判空，否则后续 gl.xxx 会崩。
             if (!gl) {
