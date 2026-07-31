@@ -253,6 +253,9 @@
             div#id_kernel_effect_demo {
                 display: none;
             }
+            div#id_gamma_demo {
+                display: none;
+            }
             div#id_per_vertex_or_frag_lighting {
                 display: none;
             }
@@ -350,6 +353,7 @@
         <script src="scene/EnvMapModule.js"></script>
         <script src="scene/StencilModule.js"></script>
         <script src="scene/KernelEffectModule.js"></script>
+        <script src="scene/GammaCorrectionModule.js"></script>
         <script src="scene/InfiniteTerrainModule.js"></script>
         <script src="scene/OctreeModule.js"></script>
         <script src="scene/AirCombatModule.js"></script>
@@ -403,13 +407,14 @@
                                 <li><a href="#TOC2.3" onclick="switchDemo('SkyBox')" data-lang="skybox">天空盒</a></li>
                                 <li><a href="#TOC2.4" onclick="switchDemo('Mipmap')" data-lang="mipmap">Mipmap</a></li>
                                 <li><a href="#TOC2.5" onclick="switchDemo('SpriteSheet')" data-lang="sprite_sheet">精灵图集</a></li>
-                                <li><a href="#TOC2.6" onclick="switchDemo('HDR')" data-lang="hdr">HDR</a></li>
                             </ul>
                         </li>
                         <li data-lang="image_processing">图像处理</li>
                             <ul>
                                 <li><a href="#TOC2.4" onclick="switchDemo('YUVVideo')" data-lang="yuv_video">YUV视频渲染</a></li>
                                 <li><a href="#TOC2.8" onclick="switchDemo('KernelEffect')" data-lang="kernel_effect">核效果</a></li>
+                                <li><a href="#TOC2.9" onclick="switchDemo('GammaCorrection')" data-lang="gamma_correction">Gamma校正</a></li>
+                                <li><a href="#TOC2.6" onclick="switchDemo('HDR')" data-lang="hdr">HDR</a></li>
                             </ul>
                         <li data-lang="stencil_test">模板测试</li>
                             <ul>
@@ -1091,6 +1096,18 @@ void main() {
             </div>
         </div>
         <div id="id_kernel_effect_blog"></div>
+        <div id="id_gamma_demo">
+            <h4 style="width: var(--sidebar-width); background: #ffffff" data-lang="gamma_correction">Gamma校正</h4>
+            <div style="border: 1px solid #cccccc; width: 26em; padding: 8px;">
+                <span data-lang="gamma_value">Gamma值</span>: <span id="gamma_value_display">2.20</span><br>
+                <input type="range" id="gamma_slider" style="width: 220px;" min="0.2" max="5.0" step="0.01" value="2.2" oninput="updateGammaValue(this.value)"/><br>
+                <br>
+                <span style="font-size: 12px; color: #666;">
+                    ← 原图 | Gamma编码(亮) | Gamma解码(暗) →
+                </span>
+            </div>
+        </div>
+        <div id="id_gamma_blog"></div>
         <div id="id_lightdemo">
             <div>
             <button style="display:block; width: 200px; height: 30px" onclick="updateLightShader('lightDemo')" data-lang="compile_and_run">编译并运行</button>

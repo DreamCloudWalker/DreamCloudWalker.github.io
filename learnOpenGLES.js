@@ -182,6 +182,7 @@ var mNeedDrawTessellation = false;
 var mNeedDrawEnvMap = false;
 var mNeedDrawStencil = false;   // 模板测试 demo：飞机 + 墙 + 被遮部分描边
 var mNeedDrawKernelEffect = false;   // 核效果 demo：bricks 正方体 + 卷积核
+var mNeedDrawGammaCorrection = false;  // Gamma校正 demo：三栏对比
 var mSphereBuffer = null;
 // draw axis
 var mAxisVertices = [];
@@ -336,6 +337,7 @@ var mUITessellation = null;
 var mUIEnvMap = null;
 var mUIStencil = null;
 var mUIKernelEffect = null;
+var mUIGammaCorrection = null;
 var mUILOD = null;
 var mUIOctree = null;
 var mUIAirCombat = null;
@@ -466,6 +468,7 @@ class GLScene extends GLCanvas {
         App.EnvMap.init(gl);
         App.Stencil.init(gl);
         App.KernelEffect.init(gl, requestRender);
+        App.GammaCorrection.init(gl, requestRender);
 
         // init shader
         updateBackgroundShader();
@@ -2702,6 +2705,7 @@ function switchDemo(demoId) {
     mNeedDrawEnvMap = false;
     mNeedDrawStencil = false;
     mNeedDrawKernelEffect = false;
+    mNeedDrawGammaCorrection = false;
     mUsePhongForFighter = false;
     mNeedDrawFighter = false;
     mNeedDrawBackground = false;
@@ -2744,6 +2748,7 @@ function switchDemo(demoId) {
     document.getElementById("id_envmap_demo").style.display = 'none';
     document.getElementById("id_stencil_demo").style.display = 'none';
     document.getElementById("id_kernel_effect_demo").style.display = 'none';
+    document.getElementById("id_gamma_demo").style.display = 'none';
     document.getElementById("id_lod_demo").style.display = 'none';
     document.getElementById("id_octree_demo").style.display = 'none';
     document.getElementById("id_aircombat_demo").style.display = 'none';
@@ -2803,6 +2808,9 @@ function switchDemo(demoId) {
     }
     if (null != mUIKernelEffect) {
         mUIKernelEffect.style.display = 'none';
+    }
+    if (null != mUIGammaCorrection) {
+        mUIGammaCorrection.style.display = 'none';
     }
     if (null != mUILOD) {
         mUILOD.style.display = 'none';
@@ -3313,6 +3321,22 @@ function switchDemo(demoId) {
                 mUIKernelEffect.innerHTML = htmlContent;
             }
             mUIKernelEffect.style.display = 'block';
+            requestRender();
+            break;
+        case 'GammaCorrection':
+            mNeedDrawGammaCorrection = true;
+            document.getElementById("id_gamma_demo").style.display = 'flex';
+            if (null == mUIGammaCorrection) {
+                mUIGammaCorrection = document.getElementById("id_gamma_blog");
+                var markdownReader = new XMLHttpRequest();
+                markdownReader.open('get', './blog/gammaCorrection.md', false);
+                markdownReader.send();
+
+                let convertor = new showdown.Converter({ tables: true });
+                let htmlContent = convertor.makeHtml(markdownReader.responseText);
+                mUIGammaCorrection.innerHTML = htmlContent;
+            }
+            mUIGammaCorrection.style.display = 'block';
             requestRender();
             break;
         case 'SkyBox':
@@ -4555,6 +4579,9 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
     }
     if (mNeedDrawKernelEffect) {
         App.KernelEffect.draw(gl, false);
+    }
+    if (mNeedDrawGammaCorrection) {
+        App.GammaCorrection.draw(gl);
     }
     if (mNeedDrawFresnel) {
         App.Fresnel.draw(gl, false);
