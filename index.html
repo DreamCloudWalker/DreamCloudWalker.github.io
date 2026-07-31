@@ -16,6 +16,12 @@
         <script src="public/jquery/1.9.0/jquery.js"></script>
         <script src="public/jquery/jquery.i18n.properties-1.0.9.js"></script>
         <script src="public/showdown_2_1_0.min.js"></script>
+        <!-- 代码高亮 -->
+        <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css">
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/languages/glsl.min.js"></script>
+        <!-- Mermaid 图表 -->
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/mermaid/10.9.0/mermaid.min.js"></script>
         <style type="text/css">
             /* 侧栏与主区尺寸集中在此，便于后续调整（参考腾讯云开发者社区清爽白底 + 品牌蓝点缀） */
             :root {
@@ -323,6 +329,38 @@
             }
             .main-content tr:nth-child(even) td {
                 background: #fafafa;
+            }
+
+            /* Blog 博客内容表格样式 */
+            #vertical table {
+                border-collapse: collapse;
+                margin: 12px 0;
+                font-size: 14px;
+            }
+            #vertical table th,
+            #vertical table td {
+                border: 1px solid var(--border-subtle);
+                padding: 6px 12px;
+            }
+            #vertical table th {
+                background: var(--accent-soft);
+                font-weight: 600;
+            }
+            /* Blog 代码块样式 */
+            #vertical pre {
+                background: #f6f8fa;
+                border-radius: 6px;
+                padding: 12px;
+                overflow-x: auto;
+                font-size: 13px;
+            }
+            #vertical pre code {
+                font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+            }
+            /* Mermaid 图表容器 */
+            #vertical .mermaid {
+                margin: 16px 0;
+                text-align: center;
             }
         </style>
         <script src="base/GLCanvas.js"></script>

@@ -638,11 +638,53 @@ function initEntraceBlog() {
         markdownReader.open('get', './blog/modelMatrix.md', false);
         markdownReader.send();
 
-        let convertor = new showdown.Converter();
-        let htmlContent = convertor.makeHtml(markdownReader.responseText);
-        mUIModelMatrix.innerHTML = htmlContent;
+        mUIModelMatrix.innerHTML = renderMarkdown(markdownReader.responseText);
+        postProcessBlog(mUIModelMatrix);
     }
     mUIModelMatrix.style.display = 'block';
+}
+
+// ── Mermaid 初始化 ──
+if (window.mermaid) {
+    mermaid.initialize({ startOnLoad: false, theme: 'default' });
+}
+
+// ── 统一 Markdown 渲染：表格 + 代码高亮 + Mermaid ──
+function renderMarkdown(mdText) {
+    var convertor = new showdown.Converter({
+        tables: true,
+        strikethrough: true,
+        tasklists: true,
+        ghCodeBlocks: true,
+        ghCompatibleHeaderId: true,
+    });
+    return convertor.makeHtml(mdText);
+}
+
+// 渲染完成后对容器内的代码块做语法高亮 + mermaid 初始化
+function postProcessBlog(container) {
+    // 代码语法高亮
+    if (window.hljs) {
+        container.querySelectorAll('pre code').forEach(function (block) {
+            if (!block.classList.contains('language-mermaid') && !block.classList.contains('mermaid')) {
+                hljs.highlightElement(block);
+            }
+        });
+    }
+    // Mermaid 图表渲染：将 ```mermaid 代码块转为 mermaid div
+    if (window.mermaid) {
+        var mermaidBlocks = container.querySelectorAll('pre code.language-mermaid, pre code.mermaid');
+        if (mermaidBlocks.length > 0) {
+            mermaidBlocks.forEach(function (block) {
+                var pre = block.parentElement;
+                var div = document.createElement('div');
+                div.className = 'mermaid';
+                div.textContent = block.textContent;
+                pre.parentElement.replaceChild(div, pre);
+            });
+            mermaid.run();
+        }
+    }
 }
 
 function requestRender() {
@@ -2887,9 +2929,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/conclusion.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIConclusion.innerHTML = htmlContent;
+                mUIConclusion.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIConclusion);
             }
             mUIConclusion.style.display = 'block';
             break;
@@ -2904,9 +2945,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/normalMapping.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUINormalMapping.innerHTML = htmlContent;
+                mUINormalMapping.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUINormalMapping);
             }
             mUINormalMapping.style.display = 'block';
             break;
@@ -2920,8 +2960,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/parallaxMapping.md', false);
                 mr.send();
-                let c = new showdown.Converter();
-                mUIParallax.innerHTML = c.makeHtml(mr.responseText);
+                mUIParallax.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUIParallax);
             }
             mUIParallax.style.display = 'block';
             break;
@@ -2935,7 +2976,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/pom.md', false);
                 mr.send();
-                mUIPOM.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                mUIPOM.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUIPOM);
             }
             mUIPOM.style.display = 'block';
             break;
@@ -2949,7 +2992,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/pbr.md', false);
                 mr.send();
-                mUIPBRSphere.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                mUIPBRSphere.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUIPBRSphere);
             }
             mUIPBRSphere.style.display = 'block';
             break;
@@ -2963,7 +3008,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/volume.md', false);
                 mr.send();
-                mUIVolume.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                mUIVolume.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUIVolume);
             }
             mUIVolume.style.display = 'block';
             break;
@@ -2977,7 +3024,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/rayTracing.md', false);
                 mr.send();
-                mUIRayTracing.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                mUIRayTracing.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUIRayTracing);
             }
             mUIRayTracing.style.display = 'block';
             break;
@@ -3005,7 +3054,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/lod.md', false);
                 mr.send();
-                mUILOD.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                mUILOD.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUILOD);
             }
             mUILOD.style.display = 'block';
             break;
@@ -3021,7 +3072,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/octree.md', false);
                 mr.send();
-                mUIOctree.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                mUIOctree.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUIOctree);
             }
             mUIOctree.style.display = 'block';
             break;
@@ -3042,7 +3095,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/airCombat.md', false);
                 mr.send();
-                mUIAirCombat.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                mUIAirCombat.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUIAirCombat);
             }
             mUIAirCombat.style.display = 'block';
             break;
@@ -3065,7 +3120,9 @@ function switchDemo(demoId) {
                     mr.open('get', './blog/neuralRender.md', false);
                     mr.send();
                     if (mr.status === 200 && mr.responseText) {
-                        mUINeRF.innerHTML = new showdown.Converter({ tables: true }).makeHtml(mr.responseText);
+                        mUINeRF.innerHTML = renderMarkdown(mr.responseText);
+
+                        postProcessBlog(mUINeRF);
                     }
                 }
                 if (mUINeRF) mUINeRF.style.display = 'block';
@@ -3078,7 +3135,9 @@ function switchDemo(demoId) {
                     mr.open('get', './blog/gaussianSplat.md', false);
                     mr.send();
                     if (mr.status === 200 && mr.responseText) {
-                        mUIGaussianSplat.innerHTML = new showdown.Converter({ tables: true }).makeHtml(mr.responseText);
+                        mUIGaussianSplat.innerHTML = renderMarkdown(mr.responseText);
+
+                        postProcessBlog(mUIGaussianSplat);
                     }
                 }
                 if (mUIGaussianSplat) mUIGaussianSplat.style.display = 'block';
@@ -3101,7 +3160,9 @@ function switchDemo(demoId) {
                 mrSkel.open('get', './blog/skeletalAnimation.md', false);
                 mrSkel.send();
                 if (mrSkel.status === 200 && mrSkel.responseText) {
-                    mUISkeletal.innerHTML = new showdown.Converter({ tables: true }).makeHtml(mrSkel.responseText);
+                    mUISkeletal.innerHTML = renderMarkdown(mrSkel.responseText);
+
+                    postProcessBlog(mUISkeletal);
                 }
             }
             if (mUISkeletal) mUISkeletal.style.display = 'block';
@@ -3122,7 +3183,9 @@ function switchDemo(demoId) {
                 mrHybrid.open('get', './blog/hybridRender.md', false);
                 mrHybrid.send();
                 if (mrHybrid.status === 200 && mrHybrid.responseText) {
-                    mUIHybrid.innerHTML = new showdown.Converter({ tables: true }).makeHtml(mrHybrid.responseText);
+                    mUIHybrid.innerHTML = renderMarkdown(mrHybrid.responseText);
+
+                    postProcessBlog(mUIHybrid);
                 }
             }
             if (mUIHybrid) mUIHybrid.style.display = 'block';
@@ -3146,9 +3209,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/eulerAngle.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIEulerAngle.innerHTML = htmlContent;
+                mUIEulerAngle.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIEulerAngle);
             }
             mUIEulerAngle.style.display = 'block';
             break;
@@ -3164,9 +3226,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/axisAngle.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIAxisAngle.innerHTML = htmlContent;
+                mUIAxisAngle.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIAxisAngle);
             }
             mUIAxisAngle.style.display = 'block';
             break;
@@ -3181,9 +3242,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/quaternion.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIQuaternion.innerHTML = htmlContent;
+                mUIQuaternion.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIQuaternion);
             }
             mUIQuaternion.style.display = 'block';
             break;
@@ -3213,9 +3273,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/viewMatrix.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIViewMatrix.innerHTML = htmlContent;
+                mUIViewMatrix.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIViewMatrix);
             }
             mUIViewMatrix.style.display = 'block';
             break;
@@ -3230,9 +3289,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/projectionMatrix.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIProjectionMatrix.innerHTML = htmlContent;
+                mUIProjectionMatrix.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIProjectionMatrix);
             }
             mUIProjectionMatrix.style.display = 'block';
             break;
@@ -3247,9 +3305,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/uvMapping.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIUVMapping.innerHTML = htmlContent;
+                mUIUVMapping.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIUVMapping);
             }
             mUIUVMapping.style.display = 'block';
             break;
@@ -3264,9 +3321,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/blendSort.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIBlendSort.innerHTML = htmlContent;
+                mUIBlendSort.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIBlendSort);
             }
             mUIBlendSort.style.display = 'block';
             break;
@@ -3281,9 +3337,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/mipmap.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIMipmap.innerHTML = htmlContent;
+                mUIMipmap.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIMipmap);
             }
             mUIMipmap.style.display = 'block';
             break;
@@ -3298,9 +3353,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/spriteSheet.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUISpriteSheet.innerHTML = htmlContent;
+                mUISpriteSheet.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUISpriteSheet);
             }
             mUISpriteSheet.style.display = 'block';
             requestRender();
@@ -3316,9 +3370,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/kernelEffect.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIKernelEffect.innerHTML = htmlContent;
+                mUIKernelEffect.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIKernelEffect);
             }
             mUIKernelEffect.style.display = 'block';
             requestRender();
@@ -3332,9 +3385,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/gammaCorrection.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter({ tables: true });
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIGammaCorrection.innerHTML = htmlContent;
+                mUIGammaCorrection.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIGammaCorrection);
             }
             mUIGammaCorrection.style.display = 'block';
             requestRender();
@@ -3350,9 +3402,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/skybox.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUISkyBox.innerHTML = htmlContent;
+                mUISkyBox.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUISkyBox);
             }
             mUISkyBox.style.display = 'block';
             break;
@@ -3379,9 +3430,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/stencilTest.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIStencil.innerHTML = htmlContent;
+                mUIStencil.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIStencil);
             }
             mUIStencil.style.display = 'block';
             break;
@@ -3398,9 +3448,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/basicLighting.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUILight.innerHTML = htmlContent;
+                mUILight.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUILight);
             }
             mUILight.style.display = 'block';
             break;
@@ -3416,9 +3465,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/fresnel.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIFresnel.innerHTML = htmlContent;
+                mUIFresnel.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIFresnel);
             }
             mUIFresnel.style.display = 'block';
             break;
@@ -3432,9 +3480,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/fractal.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIFractal.innerHTML = htmlContent;
+                mUIFractal.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIFractal);
             }
             mUIFractal.style.display = 'block';
             break;
@@ -3450,9 +3497,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/hdr.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIHDR.innerHTML = htmlContent;
+                mUIHDR.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIHDR);
             }
             mUIHDR.style.display = 'block';
             break;
@@ -3466,7 +3512,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/geometryShader.md', false);
                 mr.send();
-                mUIGeomShader.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                mUIGeomShader.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUIGeomShader);
             }
             mUIGeomShader.style.display = 'block';
             break;
@@ -3480,7 +3528,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/tessellation.md', false);
                 mr.send();
-                mUITessellation.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                mUITessellation.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUITessellation);
             }
             mUITessellation.style.display = 'block';
             break;
@@ -3495,9 +3545,8 @@ function switchDemo(demoId) {
                 markdownReader.open('get', './blog/envMap.md', false);
                 markdownReader.send();
 
-                let convertor = new showdown.Converter();
-                let htmlContent = convertor.makeHtml(markdownReader.responseText);
-                mUIEnvMap.innerHTML = htmlContent;
+                mUIEnvMap.innerHTML = renderMarkdown(markdownReader.responseText);
+                postProcessBlog(mUIEnvMap);
             }
             mUIEnvMap.style.display = 'block';
             break;
@@ -3529,7 +3578,9 @@ function switchDemo(demoId) {
                 var mr = new XMLHttpRequest();
                 mr.open('get', './blog/lensFlare.md', false);
                 mr.send();
-                mUILensFlare.innerHTML = new showdown.Converter().makeHtml(mr.responseText);
+                mUILensFlare.innerHTML = renderMarkdown(mr.responseText);
+
+                postProcessBlog(mUILensFlare);
             }
             mUILensFlare.style.display = 'block';
             break;
