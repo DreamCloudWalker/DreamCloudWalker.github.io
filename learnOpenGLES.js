@@ -2578,10 +2578,208 @@ function cullVertex(vertices, indices) {
     return ret;
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// 万向节圆环拖拽（「欧拉角、万向节」Demo）
+// 三个环各管一个欧拉角：红=X环→pitch，绿=Y环→yaw，蓝=Z环→roll。
+// 旧实现是无差别的"整体 yaw+pitch"拖拽，mRolling 只有输入框能改，所以蓝环永远不动。
+// 这里在按下时先做屏幕空间命中测试：命中哪个环就只改它自己的角；没命中则保留原行为。
+// ═══════════════════════════════════════════════════════════════════════════
+var GIMBAL_PICK_PX     = 12;    // 命中判定的屏幕容差(像素)
+var GIMBAL_HIT_SAMPLES = 64;    // 每环采样段数
+var mGimbalDrag = null;         // 正在拖的环 { axis, sign }；null 表示没抓在环上
+
+// 半径取 initTubeBuffers 的内外径中值；n/u/v 成右手系(u × v = n)，使"参数角 θ 增大"
+// 与"绕 n 正向旋转"同向 —— 这样屏幕切向换算出来的增量可以直接加到对应欧拉角上。
+var mGimbalRings = [
+    { axis: 0, radius: 1.25, n: [1, 0, 0],  u: [0, 1, 0],  v: [0, 0, 1] },   // X 红 → pitch
+    { axis: 1, radius: 1.45, n: [0, 1, 0],  u: [1, 0, 0],  v: [0, 0, -1] },  // Y 绿 → yaw
+    { axis: 2, radius: 1.65, n: [0, 0, 1],  u: [1, 0, 0],  v: [0, 1, 0] },   // Z 蓝 → roll
+];
+
+// 与 drawGimbalElements 的绘制顺序完全一致：先 roll(Z) 再 yaw(Y) 再 pitch(X)；
+// 每个环只带它外层的旋转（红环带全部、绿环带 roll+yaw、蓝环只带 roll）。
+function gimbalRingMatrix(axis) {
+    var m = mat4.create();
+    mat4.translate(m, m, [mTranslateX, mTranslateY, mTranslateZ]);
+    mat4.rotate(m, m, mRolling, [0, 0, 1]);
+    if (axis <= 1) mat4.rotate(m, m, mYawing, [0, 1, 0]);
+    if (axis === 0) mat4.rotate(m, m, mPitching, [1, 0, 0]);
+    return m;
+}
+
+// 方向向量乘 mat4（w=0，不叠加平移）
+function gimbalXformDir(m, x, y, z) {
+    return [ m[0] * x + m[4] * y + m[8]  * z,
+             m[1] * x + m[5] * y + m[9]  * z,
+             m[2] * x + m[6] * y + m[10] * z ];
+}
+
+// 左视口投影：世界坐标 → 屏幕像素（与 worldToScreen 同一套 NDC 映射）
+function gimbalWorldToScreen(p) {
+    var v = vec4.fromValues(p[0], p[1], p[2], 1.0);
+    vec4.transformMat4(v, v, mViewMatrix);
+    vec4.transformMat4(v, v, mProjectionMatrix);
+    if (v[3] <= 1e-4) return null;          // 在相机后方
+    return [ (v[0] / v[3] * 0.5 + 0.5) * mViewportWidth,
+             (1.0 - (v[1] / v[3] * 0.5 + 0.5)) * mViewportHeight ];
+}
+
+// 采样一个环的屏幕折线（元素为 null 表示该点不可投影）
+function gimbalRingScreenPoints(ring, samples) {
+    return gimbalRingWorldPoints(ring, samples).map(function (p) {
+        return gimbalWorldToScreen(p);
+    });
+}
+
+function gimbalDistToSegment(px, py, a, b) {
+    var abx = b[0] - a[0], aby = b[1] - a[1];
+    var apx = px - a[0],   apy = py - a[1];
+    var len2 = abx * abx + aby * aby;
+    var t = len2 > 0 ? (apx * abx + apy * aby) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    var dx = a[0] + abx * t - px;
+    var dy = a[1] + aby * t - py;
+    return Math.sqrt(dx * dx + dy * dy);
+}
+
+// 命中测试：返回离光标最近且在容差内的环。相等时后画的环优先（蓝环在最外层，画得最晚）。
+function gimbalPickRing(mx, my) {
+    var best = null, bestDist = GIMBAL_PICK_PX;
+    for (var r = 0; r < mGimbalRings.length; r++) {
+        var ring = mGimbalRings[r];
+        var pts = gimbalRingScreenPoints(ring, GIMBAL_HIT_SAMPLES);
+        for (var i = 0; i < pts.length; i++) {
+            var a = pts[i], b = pts[(i + 1) % pts.length];
+            if (!a || !b) continue;
+            var d = gimbalDistToSegment(mx, my, a, b);
+            if (d <= bestDist) { bestDist = d; best = ring; }
+        }
+    }
+    return best;
+}
+
+// 环上某点"绕环法线正向转 1 rad"在屏幕上走过的向量（px/rad）：v = n × (p - c)。
+// 用它做拖拽 → 角度换算，等价于"抓住环上这一点，让这点跟着光标走"。
+function gimbalRingTangentPx(ring, wpts, center, idx) {
+    var N = wpts.length;
+    var p = wpts[(idx + N) % N];
+    if (!p) return null;
+    var rx = p[0] - center[0], ry = p[1] - center[1], rz = p[2] - center[2];
+    var n = gimbalXformDir(gimbalRingMatrix(ring.axis), ring.n[0], ring.n[1], ring.n[2]);
+    var vx = n[1] * rz - n[2] * ry;
+    var vy = n[2] * rx - n[0] * rz;
+    var vz = n[0] * ry - n[1] * rx;
+    var len = Math.sqrt(vx * vx + vy * vy + vz * vz);
+    if (len < 1e-6) return null;
+    var k = ring.radius * 0.02 / len;      // 正转 0.02 rad 的位移向量
+    var s1 = gimbalWorldToScreen(p);
+    var s2 = gimbalWorldToScreen([p[0] + vx * k, p[1] + vy * k, p[2] + vz * k]);
+    if (!s1 || !s2) return null;
+    return { x: (s2[0] - s1[0]) / 0.02, y: (s2[1] - s1[1]) / 0.02 };
+}
+
+// 环的局部采样点（世界坐标） → 供切向计算用
+function gimbalRingWorldPoints(ring, samples) {
+    var m = gimbalRingMatrix(ring.axis);
+    var u = gimbalXformDir(m, ring.u[0], ring.u[1], ring.u[2]);
+    var v = gimbalXformDir(m, ring.v[0], ring.v[1], ring.v[2]);
+    var pts = [];
+    for (var i = 0; i < samples; i++) {
+        var th = i / samples * Math.PI * 2.0;
+        var c = Math.cos(th) * ring.radius;
+        var s = Math.sin(th) * ring.radius;
+        pts.push([ m[12] + u[0] * c + v[0] * s,
+                   m[13] + u[1] * c + v[1] * s,
+                   m[14] + u[2] * c + v[2] * s ]);
+    }
+    return pts;
+}
+
+// 环正好侧对视线时（屏幕上退化成一条线），环上该点的屏幕运动为零，切向换算失效。
+// 这时候改用"环的长轴方向"做滚动映射：沿长轴拖 R 像素 ≈ 转 1 rad。
+// 符号取"环上离相机最近的点的运动方向"，即：正向旋转时，环最靠前的那一点朝屏幕的
+// 哪个方向走，拖哪个方向就是正转 —— 与正对时"抓住环转"的手感一致。
+function gimbalRingDragSign(ring) {
+    var N = GIMBAL_HIT_SAMPLES;
+    var wpts = gimbalRingWorldPoints(ring, N);
+    var nearI = 0, nearZ = -Infinity;
+    for (var i = 0; i < N; i++) {
+        var v = vec4.fromValues(wpts[i][0], wpts[i][1], wpts[i][2], 1.0);
+        vec4.transformMat4(v, v, mViewMatrix);   // 视图空间朝 -Z 看：z 越大 = 离相机越近
+        if (v[2] > nearZ) { nearZ = v[2]; nearI = i; }
+    }
+    var D = gimbalRingTangentPx(ring, wpts, [mTranslateX, mTranslateY, mTranslateZ], nearI);
+    var axis = gimbalRingLongAxisScreen(ring);
+    if (!D || !axis) return 1;
+    return (D.x * axis[0] + D.y * axis[1]) >= 0 ? 1 : -1;
+}
+
+// 环的长轴在屏幕上的方向（选 u/v 中投影更长的一条）
+function gimbalRingLongAxisScreen(ring) {
+    var m = gimbalRingMatrix(ring.axis);
+    var centerScreen = gimbalWorldToScreen([m[12], m[13], m[14]]);
+    if (!centerScreen) return null;
+    var dirs = [[ring.u[0], ring.u[1], ring.u[2]], [ring.v[0], ring.v[1], ring.v[2]]];
+    var best = null, bestLen = 0;
+    for (var i = 0; i < 2; i++) {
+        var d = gimbalXformDir(m, dirs[i][0], dirs[i][1], dirs[i][2]);
+        var s = gimbalWorldToScreen([
+            m[12] + d[0] * ring.radius, m[13] + d[1] * ring.radius, m[14] + d[2] * ring.radius]);
+        if (!s) continue;
+        var lx = s[0] - centerScreen[0], ly = s[1] - centerScreen[1];
+        var len = Math.sqrt(lx * lx + ly * ly);
+        if (len > bestLen) { bestLen = len; best = [lx / len, ly / len]; }
+    }
+    return bestLen > 1e-3 ? best : null;
+}
+
+function gimbalDragDelta(ring, mx, my, dx, dy, sign) {
+    var N = GIMBAL_HIT_SAMPLES;
+    var wpts = gimbalRingWorldPoints(ring, N);
+    var center = [mTranslateX, mTranslateY, mTranslateZ];
+    var centerScreen = gimbalWorldToScreen(center);
+    if (!centerScreen) return 0;
+
+    var spts = new Array(N), screenR = 0;
+    var bestI = -1, bestD = Infinity;
+    for (var i = 0; i < N; i++) {
+        var p = wpts[i];
+        var s = gimbalWorldToScreen(p);
+        spts[i] = s;
+        if (s) {
+            var cx = s[0] - centerScreen[0], cy = s[1] - centerScreen[1];
+            screenR = Math.max(screenR, Math.sqrt(cx * cx + cy * cy));
+        }
+    }
+    if (screenR < 1) return 0;
+    for (var j = 0; j < N; j++) {
+        var a = spts[j], b = spts[(j + 1) % N];
+        if (!a || !b) continue;
+        var d = gimbalDistToSegment(mx, my, a, b);
+        if (d < bestD) { bestD = d; bestI = j; }
+    }
+    if (bestI < 0) return 0;
+
+    var D = gimbalRingTangentPx(ring, wpts, center, bestI);
+    if (!D) return 0;
+    var lenD = Math.sqrt(D.x * D.x + D.y * D.y);
+
+    // 环在抓取点处"正对视线"的程度：1 表示正对（切向满速），0 表示侧对（退化）
+    if (lenD >= screenR * 0.5) {
+        var denom = Math.max(lenD * lenD, (screenR * 0.5) * (screenR * 0.5));
+        return (dx * D.x + dy * D.y) / denom;
+    }
+    var axis = gimbalRingLongAxisScreen(ring);
+    if (!axis) return 0;
+    return (dx * axis[0] + dy * axis[1]) * sign / screenR;
+}
+
 function handleMouseDown(event) {
     mMouseDown = true;
     mLastMouseX = event.clientX;
-    var canvasLeft = mGLView ? mGLView.getBoundingClientRect().left : 0;
+
+    var rect = mGLView ? mGLView.getBoundingClientRect() : null;
+    var canvasLeft = rect ? rect.left : 0;
     if (mLastMouseX < canvasLeft + mViewportWidth) {
         mDragMainView = true;
     } else {
@@ -2590,11 +2788,22 @@ function handleMouseDown(event) {
 
     mLastMouseY = event.clientY;
 
+    // 万向节 Demo：先看是不是按在某个环上 —— 命中就只转该环对应的角（含蓝环的桶滚）
+    mGimbalDrag = null;
+    if (mDragMainView && mNeedDrawGimbal && rect && mViewportWidth > 0) {
+        var mx = event.clientX - rect.left;
+        var my = event.clientY - rect.top;
+        var hit = gimbalPickRing(mx, my);
+        // sign 只在按下时算一次：环侧对视线时用长轴映射，中途不翻转符号，避免手感跳变
+        if (hit) mGimbalDrag = { axis: hit.axis, sign: gimbalRingDragSign(hit) };
+    }
+
     requestRender();
 }
 
 function handleMouseUp() {
     mMouseDown = false;
+    mGimbalDrag = null;
     // 松手后若仍有残余增量，继续渲染让惯性自然衰减（上帝视角 + 左窗口物体）
     if (Math.abs(mOrbitDeltaYaw) > ORBIT_EPS || Math.abs(mOrbitDeltaPitch) > ORBIT_EPS ||
         Math.abs(mObjDeltaYaw) > ORBIT_EPS || Math.abs(mObjDeltaPitch) > ORBIT_EPS) {
@@ -2604,6 +2813,7 @@ function handleMouseUp() {
 
 function handleMouseOut() {
     mMouseDown = false;
+    mGimbalDrag = null;
 }
 
 function handleMouseMove(event) {
@@ -2613,9 +2823,26 @@ function handleMouseMove(event) {
     var deltaX = event.clientX - mLastMouseX;
     var deltaY = event.clientY - mLastMouseY;
     if (mDragMainView) {
-        // 左窗口物体旋转：累积增量，每帧消耗（与上帝视角同一机制，跟手 + 惯性）
-        mObjDeltaYaw   += deltaX * 0.01;
-        mObjDeltaPitch += deltaY * 0.01;
+        if (mGimbalDrag && mNeedDrawGimbal) {
+            // 抓着某个万向节环转：只改它自己的角（红=X→pitch，绿=Y→yaw，蓝=Z→roll），
+            // 直接跟手、不经过惯性增量，松手即停。
+            var ring = mGimbalRings[mGimbalDrag.axis];
+            var rect = mGLView ? mGLView.getBoundingClientRect() : null;
+            var mx = event.clientX - (rect ? rect.left : 0);
+            var my = event.clientY - (rect ? rect.top : 0);
+            var dTheta = gimbalDragDelta(ring, mx, my, deltaX, deltaY, mGimbalDrag.sign);
+            if (ring.axis === 0) {
+                mPitching += dTheta;
+            } else if (ring.axis === 1) {
+                mYawing += dTheta;
+            } else {
+                mRolling += dTheta;
+            }
+        } else {
+            // 左窗口物体旋转：累积增量，每帧消耗（与上帝视角同一机制，跟手 + 惯性）
+            mObjDeltaYaw   += deltaX * 0.01;
+            mObjDeltaPitch += deltaY * 0.01;
+        }
     } else {
         // 上帝视角：把本次拖动按视口尺寸归一化成角度增量，累积到待消耗的增量上。
         // 用视口宽高归一化 → 与 three.js 一致，拖过整个屏幕约旋转一定角度。
