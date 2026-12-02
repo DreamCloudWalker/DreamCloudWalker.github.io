@@ -522,9 +522,6 @@ class GLScene extends GLCanvas {
         mUVDemoAssistCubeBuffer = updateUVDemoAssistCubeBuffer(gl);
 
         initEntraceBlog();
-
-        // 初始默认显示模型矩阵 Demo，同步高亮对应菜单项
-        highlightDemoMenu('ModelMatrix');
     }
 
     onGLResourcesLoading() {
@@ -787,6 +784,9 @@ function onSurfaceCreated(id) {
     mGLCanvas = new GLScene(mGLView);
     mGLCanvas.create();
     onSurfaceChanged();
+    // 首次载入也走一遍默认 Demo 的切换流程，保证天空盒/各教学面板等初始状态
+    // 与点击菜单切换后完全一致（否则直接刷新时会残留默认显示的天空盒与其他面板）。
+    switchDemo('ModelMatrix');
 }
 
 function onSurfaceChanged() {
