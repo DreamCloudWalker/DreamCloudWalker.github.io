@@ -1,11 +1,15 @@
 const AMBIENT_COLOR = vec4.fromValues(0.5, 0.5, 0.5, 1.0);
 const DIFFUSE_COLOR = vec4.fromValues(1.0, 1.0, 1.0, 1.0);
 const SPECULAR_COLOR = vec4.fromValues(1.0, 1.0, 1.0, 1.0);
-const LIGHT_POSITION = vec3.fromValues(-1.5, 3.0, 2.0);
-// vec3.normalize(LIGHT_POSITION, LIGHT_POSITION); // 确保方向向量归一化
-// 镜头光晕专用太阳方向：指向初始相机前方（-z 偏上），保证不旋转视角也能看到光晕。
-// 与 LIGHT_POSITION 分开，避免影响其他 Demo 的漫反射/高光方向。
-const LENS_FLARE_LIGHT_DIR = vec3.fromValues(0.1, 0.2, -1.0);
+// 天空盒 posY.png 里烘焙的太阳（像素中心约 (805, 288) / 1024，左上为原点）。
+// 按 OpenGL +Y 面映射（sc=x/|y|、tc=z/|y|，t=0 对应图片顶部）反推得到世界方向。
+// 动态天空(App.Atmosphere)、镜头光晕、各 Demo 的直射光/阴影统一用它，保证
+// 天空太阳、光晕、受光、EnvMap/PBR 球体反射里的烘焙太阳完全对齐。
+const SUN_LIGHT_DIR = vec3.fromValues(0.464069, 0.811643, -0.354788);
+const LENS_FLARE_LIGHT_DIR = SUN_LIGHT_DIR;
+// 光源"位置"：由太阳方向外推得到（Phong/PBR 取 normalize(uLightPos - 顶点)，
+// 阴影用 lookAt(LIGHT_POSITION, 原点)，都按"位置"语义，方向与 SUN_LIGHT_DIR 一致）。
+const LIGHT_POSITION = vec3.scale(vec3.create(), SUN_LIGHT_DIR, 4.0);
 const LIGHT_COLOR = vec3.fromValues(1.0, 1.0, 1.0);
 const DEFAULT_EMISSIVE_FACTOR = vec3.fromValues(0.0, 0.0, 0.0);
 const DEFAULT_BASECOLOR_FACTOR = vec4.fromValues(1.0, 1.0, 1.0, 1.0);
@@ -15,7 +19,6 @@ const DEFAULT_SCALE_FGD_SPEC = vec4.fromValues(0.0, 0.0, 0.0, 1.0);
 // 天空盒是 LDR 图（平均亮度仅 ~0.44 sRGB / ~0.16 线性），能量远低于真实 HDR 环境，
 // 直接用会让高金属度(metallic=0.8)模型发死黑，故给 diffuse/specular 各乘 >1 的增益补偿。
 const DEFAULT_SCALE_IBL_AMBIENT = vec4.fromValues(2.2, 2.6, 0.0, 0.0);
-const LENS_FLARE_SPACING = 0.16;
 // proj
 const HALF_FOV = 25 * DEGREE_TO_RADIUS;
 const FRUSTOM_NEAR = 1.0;
@@ -92,8 +95,12 @@ var mUseDiffuseColor = true;
 var mUseSpecularColor = true;
 // lens flare
 var mNeedDrawLensFlare = false;
+// 单个 Demo 的直射光方向覆盖（镜头光晕 Demo 用天空太阳方向照亮机身）；null = 用默认 LIGHT_POSITION
+var mLightPositionOverride = null;
 // skybox
 var mNeedDrawSkyBox = true;
+// 程序化动态天空（大气+太阳+云）：多数 Demo 的通用背景，与天空盒互斥
+var mNeedDrawAtmosphere = false;
 // shadow
 var mNeedDrawShadow = false;
 var mVpMatrixByLightCoord = mat4.create();
@@ -442,6 +449,7 @@ class GLScene extends GLCanvas {
 
         // init scene modules
         App.SkyBox.init(gl, requestRender);
+        App.Atmosphere.init(gl, requestRender);
         App.LensFlare.init(gl, requestRender);
         App.Shadow.init(gl);
         App.Terrain.init(gl, requestRender);
@@ -1652,11 +1660,12 @@ function initCameraUpBuffer(gl) {
 }
 
 // ── 上帝视角光源标志：太阳图标 + 方向指示线 ──
-function initLightGizmoBuffer(gl) {
+// lightDir 为空时用默认 LIGHT_POSITION；镜头光晕 Demo 传入天空太阳方向，保持图标/受光/光晕一致。
+function initLightGizmoBuffer(gl, lightDir) {
     // LIGHT_POSITION 是光源"位置"（在场景上方）。引擎里 Phong 用 normalize(uLightPos - 顶点)
     // 取光照方向、阴影用 lookAt(LIGHT_POSITION, 原点)，都按"位置"语义。
     // 因此太阳图标应画在 LIGHT_POSITION 方向的上方，射线指向场景(原点)，即光线照射方向。
-    var ld = vec3.normalize(vec3.create(), vec3.clone(LIGHT_POSITION));
+    var ld = vec3.normalize(vec3.create(), vec3.clone(lightDir || LIGHT_POSITION));
     var sun = vec3.create();
     vec3.scale(sun, ld, 4.0);              // 太阳位置：沿光源方向放到场景上方
     var sp = [sun[0], sun[1], sun[2]];
@@ -1719,6 +1728,17 @@ function initLightGizmoBuffer(gl) {
     var cb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, cb);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(col), gl.STATIC_DRAW);
     return { position: pb, color: cb, vertexCount: pos.length / 3 };
+}
+
+// 重建光源标志（切换 Demo 时直射光方向可能变化），并释放旧 buffer。
+function setLightGizmoDirection(gl, lightDir) {
+    if (!mLightGizmoBuffer) {
+        mLightGizmoBuffer = initLightGizmoBuffer(gl, lightDir);
+        return;
+    }
+    gl.deleteBuffer(mLightGizmoBuffer.position);
+    gl.deleteBuffer(mLightGizmoBuffer.color);
+    mLightGizmoBuffer = initLightGizmoBuffer(gl, lightDir);
 }
 
 function initAngleAxisBuffers(gl) {
@@ -2338,23 +2358,6 @@ function updateBackgroundBuffer(gl) {
         uv: uvBuffer,
         drawCnt: mBackgroundVertices.length / 3,
     };
-}
-
-// TODO 暂定太阳画在posY.png的右上角，UV坐标为(0.85, 0.85的位置)
-function adjustLensFlareLightDir() {
-    const u = 0.85; // 水平位置
-    const v = 0.85; // 垂直位置
-
-    // 将纹理坐标转换为天空盒的方向向量
-    const x = -1 + 2 * u;
-    const y = 1; // posY 面固定 y = 1
-    const z = -1 + 2 * v;
-
-    // 归一化方向向量
-    const length = Math.sqrt(x * x + y * y + z * z);
-    LIGHT_POSITION.set(x / length, y / length, z / length);
-
-    console.log('Light Direction:', LIGHT_POSITION);
 }
 
 function initFighterBuffers(gl) {
@@ -2988,7 +2991,13 @@ function switchDemo(demoId) {
     mNeedDrawAirCombat = false;
     if (App.AirCombat) App.AirCombat.leave();   // 离开时停止飞行模拟
     mNeedDrawLensFlare = false;
+    if (mLightPositionOverride) {
+        mLightPositionOverride = null;
+        setLightGizmoDirection(gl, LIGHT_POSITION);   // 离开镜头光晕 Demo：光源标志复位
+    }
     mNeedDrawSkyBox = false;
+    mNeedDrawAtmosphere = false;
+    if (App.Atmosphere) App.Atmosphere.setCloudsEnabled(true);
     document.getElementById("id_shader").style.display = 'none';
     document.getElementById("id_mvpmatrix").style.display = 'none';
     document.getElementById("id_modelmatrix").style.display = 'none';
@@ -3164,7 +3173,7 @@ function switchDemo(demoId) {
         case 'NormalMapping':
             resumeMVPMatrix(false);
             mNeedDrawNormalMap = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_normalmap_demo").style.display = 'flex';
             if (null == mUINormalMapping) {
                 mUINormalMapping = document.getElementById("id_normal_mapping");
@@ -3180,7 +3189,7 @@ function switchDemo(demoId) {
         case 'Parallax':
             resumeMVPMatrix(false);
             mNeedDrawParallax = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_parallax_demo").style.display = 'flex';
             if (null == mUIParallax) {
                 mUIParallax = document.getElementById("id_parallax_blog");
@@ -3196,7 +3205,7 @@ function switchDemo(demoId) {
         case 'POM':
             resumeMVPMatrix(false);
             mNeedDrawPOM = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_pom_demo").style.display = 'flex';
             if (null == mUIPOM) {
                 mUIPOM = document.getElementById("id_pom_blog");
@@ -3212,7 +3221,7 @@ function switchDemo(demoId) {
         case 'PBR':
             resumeMVPMatrix(false);
             mNeedDrawPBRSphere = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_pbr_sphere_demo").style.display = 'flex';
             if (null == mUIPBRSphere) {
                 mUIPBRSphere = document.getElementById("id_pbr_sphere_blog");
@@ -3309,7 +3318,8 @@ function switchDemo(demoId) {
             resumeMVPMatrix(true);
             mNeedDrawAirCombat = true;
             mNeedDrawFighter = true;     // 复用飞机模型
-            mNeedDrawSkyBox = true;      // 天空盒背景
+            mNeedDrawAtmosphere = true;  // 动态天空背景
+            App.Atmosphere.setCloudsEnabled(false);  // 空战已有 App.Cloud 三维云，避免叠加 2D 云
             // 远裁剪面拉到 1000（飞行视野很远），并重建主/上帝视角投影矩阵。
             // 切走时 resumeMVPMatrix 会把 mFar 复位回 FRUSTOM_FAR 并重建。
             mFar = 1000.0;
@@ -3427,8 +3437,7 @@ function switchDemo(demoId) {
             resumeMVPMatrix(false);
             mNeedDrawGimbal = true;
             mNeedDrawFighter = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_rotatematrix").style.display = 'flex';
             if (null == mUIEulerAngle) {
                 mUIEulerAngle = document.getElementById("id_euler_angle_blog");
@@ -3444,8 +3453,7 @@ function switchDemo(demoId) {
         case 'AxisAngle':
             mNeedDrawAngleAxis = true;
             mNeedDrawFighter = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_axisangle").style.display = 'flex';
             if (null == mUIAxisAngle) {
                 mUIAxisAngle = document.getElementById("id_axis_angle_blog");
@@ -3460,8 +3468,7 @@ function switchDemo(demoId) {
             break;
         case 'Quaternion':
             mNeedDrawFighter = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_quaternion").style.display = 'flex';
             if (null == mUIQuaternion) {
                 mUIQuaternion = document.getElementById("id_quaternion_blog");
@@ -3477,22 +3484,19 @@ function switchDemo(demoId) {
         case 'MvpMatrix':
             mNeedDrawAssistObject = true;
             mNeedDrawFighter = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_mvpmatrix").style.display = 'flex';
             break;
         case 'ModelMatrix':
             resumeMVPMatrix(true);
             mNeedDrawFighter = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_modelmatrix").style.display = 'flex';
             mUIModelMatrix.style.display = 'block';
             break;
         case 'ViewMatrix':
             mNeedDrawFighter = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_viewmatrix").style.display = 'flex';
             if (null == mUIViewMatrix) {
                 mUIViewMatrix = document.getElementById("id_view_matrix_blog");
@@ -3507,8 +3511,7 @@ function switchDemo(demoId) {
             break;
         case 'ProjectionMatrix':
             mNeedDrawFighter = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_projmatrix").style.display = 'flex';
             if (null == mUIProjectionMatrix) {
                 mUIProjectionMatrix = document.getElementById("id_projection_matrix_blog");
@@ -3523,7 +3526,7 @@ function switchDemo(demoId) {
             break;
         case 'UV':
             mNeedDrawUVDemoPlane = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             resumeMVPMatrix(false);
             document.getElementById("id_uv_demo").style.display = 'flex';
             if (null == mUIUVMapping) {
@@ -3539,7 +3542,7 @@ function switchDemo(demoId) {
             break;
         case 'BlendSort':
             mNeedDrawBlendSort = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             resumeMVPMatrix(false);
             document.getElementById("id_blend_sort_demo").style.display = 'flex';
             if (null == mUIBlendSort) {
@@ -3555,7 +3558,7 @@ function switchDemo(demoId) {
             break;
         case 'Mipmap':
             mNeedDrawMipmap = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             resumeMVPMatrix(true);
             document.getElementById("id_mipmap_demo").style.display = 'flex';
             if (null == mUIMipmap) {
@@ -3636,14 +3639,12 @@ function switchDemo(demoId) {
             break;
         case 'PerVertexOrFragLighting':
             mNeedDrawSphere = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             document.getElementById("id_per_vertex_or_frag_lighting").style.display = 'flex';
             break;
         case 'Stencil':
             mNeedDrawFighter = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             mUsePhongForFighter = true;   // 用 Phong 画飞机实体，和描边单色壳形成对比
             mNeedDrawStencil = true;
             resumeMVPMatrix(false);
@@ -3664,8 +3665,7 @@ function switchDemo(demoId) {
             break;
         case 'Light':
             mNeedDrawFighter = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             mUsePhongForFighter = true;   // 用 Phong 替代 PBR，面板参数才生效
             document.getElementById("id_lightdemo").style.display = 'flex';
             if (null == mUILight) {
@@ -3682,7 +3682,7 @@ function switchDemo(demoId) {
             break;
         case 'Fresnel':
             mNeedDrawFresnel = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             resumeMVPMatrix(false);
             document.getElementById("id_fresnel_demo").style.display = 'flex';
             if (null == mUIFresnel) {
@@ -3763,7 +3763,7 @@ function switchDemo(demoId) {
             break;
         case 'EnvMap':
             mNeedDrawEnvMap = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             resumeMVPMatrix(false);
             document.getElementById("id_envmap_demo").style.display = 'flex';
             if (null == mUIEnvMap) {
@@ -3780,7 +3780,7 @@ function switchDemo(demoId) {
         case 'Shadow':
             resumeMVPMatrix(true);
             mNeedDrawFighter = true;
-            mNeedDrawSkyBox = true;            // 用天空盒作为背景（替代 2D 背景图）
+            mNeedDrawAtmosphere = true;        // 动态天空作为背景（替代天空盒）
             mNeedDrawShadow = true;
             mNeedDrawInfiniteTerrain = true;   // 用无限地形替换原来的单块平面
             // 保持原视锥体教学相机不变（near=1/far=15/相机距5、飞机在原点视锥内）。
@@ -3794,9 +3794,16 @@ function switchDemo(demoId) {
             break;
         case 'LensFlare':
             resumeMVPMatrix(true);
+            // 让相机看向天空盒里烘焙的太阳（太阳在画面中心上方约 14°），
+            // 进入 Demo 就能看到与天空太阳、机身受光完全对齐的光晕。
+            mEyePosYawing = Math.atan2(-LENS_FLARE_LIGHT_DIR[0], -LENS_FLARE_LIGHT_DIR[2]);
+            mEyePosPitching = -Math.asin(LENS_FLARE_LIGHT_DIR[1]) + 0.25;
+            updateViewMatrixByMouse(true);
+            // 机身直射光也改用同一个太阳方向，避免“光晕在一边、高光在另一边”
+            mLightPositionOverride = vec3.scale(vec3.create(), LENS_FLARE_LIGHT_DIR, 4.0);
+            setLightGizmoDirection(gl, mLightPositionOverride);
             mNeedDrawFighter = true;
-            mNeedDrawBackground = true;
-            mNeedDrawSkyBox = true;
+            mNeedDrawAtmosphere = true;
             mNeedDrawLensFlare = true;
             document.getElementById("id_shadowdemo").style.display = 'flex';
             updateLightShader("shadowDemo");
@@ -4637,7 +4644,7 @@ function drawObject(gl, pbrLightingProgram, shadowProgram, buffers,
             gl.uniformMatrix4fv(pbrLightingProgram.uniformLocations.uVIMatrixHandle, false, mVIMatrix); 
         }
 
-        gl.uniform3fv(pbrLightingProgram.uniformLocations.uLightDirHandle, LIGHT_POSITION);    // TODO 
+        gl.uniform3fv(pbrLightingProgram.uniformLocations.uLightDirHandle, mLightPositionOverride || LIGHT_POSITION);    // TODO 
         gl.uniform3fv(pbrLightingProgram.uniformLocations.uLightColorHandle, LIGHT_COLOR);
         gl.uniform4fv(pbrLightingProgram.uniformLocations.uBaseColorFactorHandle, DEFAULT_BASECOLOR_FACTOR);
         gl.uniform4fv(pbrLightingProgram.uniformLocations.uScaleDiffBaseMRHandle, DEFAULT_SCALE_DIFF_BASE_MR);
@@ -4715,7 +4722,7 @@ function drawObjectPhong(gl, phongProgram, buffers, diffuseTexture, isGodView) {
     gl.uniform4fv(phongProgram.uniformLocations.uKd, mDiffuseColor);
     gl.uniform4fv(phongProgram.uniformLocations.uKs, mSpecularColor);
     gl.uniform1f(phongProgram.uniformLocations.uShininess, mSpecularShininess);
-    gl.uniform3fv(phongProgram.uniformLocations.uLightPos, LIGHT_POSITION);
+    gl.uniform3fv(phongProgram.uniformLocations.uLightPos, mLightPositionOverride || LIGHT_POSITION);
     gl.uniform1f(phongProgram.uniformLocations.uEnableAmbient,  mUseAmbientColor  ? 1.0 : 0.0);
     gl.uniform1f(phongProgram.uniformLocations.uEnableDiffuse,  mUseDiffuseColor  ? 1.0 : 0.0);
     gl.uniform1f(phongProgram.uniformLocations.uEnableSpecular, mUseSpecularColor ? 1.0 : 0.0);
@@ -4777,19 +4784,23 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.viewport(0, 0, mViewportWidth, mViewportHeight);
 
-    // draw background
-    if (mNeedDrawBackground) {
-        if (mNeedDrawCobraAnim) {
-            var animProgress = mCobraAnimFrameEllapse / (COBRA_STEP1_FRAME_CNT + FALLING_LEAF1_FRAME_CNT + FALLING_LEAF2_FRAME_CNT 
-                + FALLING_LEAF3_FRAME_CNT + FALLING_LEAF4_FRAME_CNT + COBRA_STEP2_FRAME_CNT);
-            updateBackgroundUv(animProgress);
-            mBackgroundBuffer = updateBackgroundBuffer(gl);
+    // draw background：动态天空与"2D 背景图 / 天空盒"互斥（都是 z=1 的全屏 quad）
+    if (mNeedDrawAtmosphere) {
+        App.Atmosphere.draw(gl, deltaTime, false);
+    } else {
+        if (mNeedDrawBackground) {
+            if (mNeedDrawCobraAnim) {
+                var animProgress = mCobraAnimFrameEllapse / (COBRA_STEP1_FRAME_CNT + FALLING_LEAF1_FRAME_CNT + FALLING_LEAF2_FRAME_CNT
+                    + FALLING_LEAF3_FRAME_CNT + FALLING_LEAF4_FRAME_CNT + COBRA_STEP2_FRAME_CNT);
+                updateBackgroundUv(animProgress);
+                mBackgroundBuffer = updateBackgroundBuffer(gl);
+            }
+            drawBackground(gl, mBackgroundProgram, mBackgroundBuffer, mBackgroundTexture, mBackgroundBuffer.drawCnt, deltaTime);
         }
-        drawBackground(gl, mBackgroundProgram, mBackgroundBuffer, mBackgroundTexture, mBackgroundBuffer.drawCnt, deltaTime);
-    }
 
-    if (mNeedDrawSkyBox)
-        App.SkyBox.draw(gl, false);
+        if (mNeedDrawSkyBox)
+            App.SkyBox.draw(gl, false);
+    }
 
     if (mNeedDrawFighter &&
         !(mNeedDrawAirCombat && !App.AirCombat.isPlaneVisible() && !App.AirCombat.isEjecting())) {
@@ -4899,7 +4910,7 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         App.RayTracing.draw(gl, false);
     }
     if (mNeedDrawLensFlare)
-        App.LensFlare.draw(gl);
+        App.LensFlare.draw(gl, deltaTime);
     updateAnimQuatHtmlValue();
     mCobraAnimFrameEllapse++;
 
@@ -4989,7 +5000,10 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
         App.Stencil.drawWall(gl, true);
         App.Stencil.drawOutline(gl, true);
     }
-    if (mNeedDrawSkyBox)
+    // 上帝视口的背景：动态天空与天空盒互斥（在物体之后画，靠已有深度遮挡）
+    if (mNeedDrawAtmosphere)
+        App.Atmosphere.draw(gl, deltaTime, true);
+    else if (mNeedDrawSkyBox)
         App.SkyBox.draw(gl, true);
     // draw terrain
     if (mNeedDrawTerrain) {
