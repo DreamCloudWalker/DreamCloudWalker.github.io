@@ -116,40 +116,15 @@ ${_ghostCode()}
         1.0 - smoothstep(0.0, 0.03, abs(rc - 0.46))) *
         smoothstep(0.25, 0.8, length(s)) * 0.12;
 
-    // 星芒与雾状眩光（距离以屏幕高度为单位）
+    // 雾状眩光（距离以屏幕高度为单位）：参考工程的太阳附近是一大片柔和亮区，
+    // 没有星芒，这里去掉 spikes/fine，改为三个尺度的指数衰减叠加，扩大亮区范围。
     vec2 q = p - s;
     float rq = max(length(q), 0.0001);
-    float aq = atan(q.y, q.x) + APERTURE_ROT;
-    float px = 1.0 / max(uResolution.y, 1.0);
-    float seg = ${_f(Math.PI / BLADES)};
-    float k = floor(aq / seg + 0.5);
-    // 当前像素到最近一条星芒中心线的垂直距离
-    float perp = abs(sin(aq - k * seg)) * rq;
-    // atan2 接缝两侧的同一根星芒要拿到同一个随机数
-    float ki = k - ${_f(2.0 * BLADES)} * floor(k / ${_f(2.0 * BLADES)});
-    float h1 = fract(sin(ki * 12.9898 + 4.1) * 43758.5453);
-    float h2 = fract(sin(ki * 78.233 + 1.7) * 43758.5453);
-    // 细在盘面附近、向外略变宽（同一条线能量守恒，变宽即变暗）
-    float width = px * 0.8 + rq * 0.003;
-    float line = exp(-(perp * perp) / (width * width)) * (px * 0.8 / width);
-    float len = 0.05 + 0.08 * h1;
-    vec3 lenC = vec3(len * 1.12, len, len * 0.88);
-    vec3 taper = exp(-rq / lenC - (rq * rq) / (lenC * lenC * 4.0));
-    vec3 spikes = line * taper * (0.45 + 0.55 * h2) * 1.4;
+    float glow = exp(rq * -2.6) * 0.10 + exp(rq * -9.0) * 0.18 + exp(rq * -34.0) * 0.42;
 
-    // 盘面周围的细碎短丝：平滑的角向噪声
-    float t = (aq * ${_f(1.0 / (2.0 * Math.PI))} + 0.5) * 48.0;
-    float ti = floor(t);
-    float hA = fract(sin((ti - 48.0 * floor(ti / 48.0)) * 91.345) * 43758.5453);
-    float hB = fract(sin((ti + 1.0 - 48.0 * floor((ti + 1.0) / 48.0)) * 91.345) * 43758.5453);
-    float n = mix(hA, hB, smoothstep(0.0, 1.0, t - ti));
-    float fine = pow(n, 5.0) * exp(-rq / 0.03) * 0.3;
-    float glow = exp(rq * -5.0) * 0.05 + exp(rq * -40.0) * 0.4;
-    vec3 burst = spikes + vec3(fine + glow);
-
-    // 太阳本体由天空盒 posY.png 里的烘焙太阳提供，这里只叠加镜头内部的眩光，
+    // 太阳本体由大气模块的太阳圆盘提供，这里只叠加镜头内部的眩光，
     // 避免在天空里出现第二个“假太阳”。
-    vec3 col = light * (ghosts * offAxis + halo + burst);
+    vec3 col = light * (ghosts * offAxis + halo + vec3(glow));
     gl_FragColor = vec4(col, 1.0);
 }
 `;
@@ -227,7 +202,9 @@ ${_ghostCode()}
     }
 
     function _sunVisibility(sunDir, right, up) {
-        if (mObjectBuffer.length === 0 || !mModelMatrix) return 1.0;
+        // 只有画面里确实在画 J-15 时才用它做遮挡；球体/地形等 Demo 里
+        // mObjectBuffer 仍是旧模型，不能拿它挡太阳。
+        if (!mNeedDrawFighter || mObjectBuffer.length === 0 || !mModelMatrix) return 1.0;
         var invModel = mat4.invert(mat4.create(), mModelMatrix);
         if (!invModel) return 1.0;
 
@@ -347,3 +324,10 @@ ${_ghostCode()}
         },
     };
 })();
+
+// ── 全局包装函数，供“镜头光晕”章节里的开关调用 ──
+function updateLensFlareOptions() {
+    var cb = document.getElementById('id_lensflare_enable');
+    mNeedDrawLensFlare = cb ? cb.checked : true;
+    if (typeof requestRender === 'function') requestRender();
+}

@@ -108,7 +108,9 @@ void main() {
     // 地平线薄雾带
     sky += vec3(0.045, 0.05, 0.055) * exp(-up * 9.0);
 
-    // 太阳外晕（Mie 前向散射）
+    // 太阳外晕：参考工程里太阳附近是一大片柔和亮区（没有星芒），
+    // 这里用两个尺度的指数衰减叠加，亮区范围比之前更大。
+    float ang = acos(clamp(cosSun, -1.0, 1.0));
     float cloudSunAlpha = 0.0;
     vec2 sunUV = uSunDir.xz / (uSunDir.y + 0.30);
     if (uClouds > 0.5) {
@@ -116,10 +118,9 @@ void main() {
         cloudSunAlpha = smoothstep(CLOUD_LOW, CLOUD_HIGH, sunField);
     }
     float sunClear = 1.0 - cloudSunAlpha * 0.97;
-    vec3 glow = uSunColor * (pow(cosSun, 8.0) * 0.18 + pow(cosSun, 64.0) * 0.35) * sunClear;
+    vec3 glow = uSunColor * (exp(-ang * 7.0) * 0.30 + exp(-ang * 28.0) * 0.45) * sunClear;
 
     // 太阳圆盘：角半径约 0.01 rad，中心略亮（临边昏暗）
-    float ang = acos(clamp(cosSun, -1.0, 1.0));
     float disk = 1.0 - smoothstep(${_f(0.0090)}, ${_f(0.0110)}, ang);
     float limb = 1.0 - 0.35 * smoothstep(0.0, ${_f(0.0105)}, ang);
     vec3 sun = uSunColor * disk * limb * sunClear * 1.15;

@@ -93,8 +93,8 @@ var mSpecularShininess = 33.0;  // shinniness, the more smaller, the more smooth
 var mUseAmbientColor = true;
 var mUseDiffuseColor = true;
 var mUseSpecularColor = true;
-// lens flare
-var mNeedDrawLensFlare = false;
+// lens flare（默认开启，可在“镜头光晕”章节用开关关闭）
+var mNeedDrawLensFlare = true;
 // 单个 Demo 的直射光方向覆盖（镜头光晕 Demo 用天空太阳方向照亮机身）；null = 用默认 LIGHT_POSITION
 var mLightPositionOverride = null;
 // skybox
@@ -2990,7 +2990,6 @@ function switchDemo(demoId) {
     mNeedDrawOctree = false;
     mNeedDrawAirCombat = false;
     if (App.AirCombat) App.AirCombat.leave();   // 离开时停止飞行模拟
-    mNeedDrawLensFlare = false;
     if (mLightPositionOverride) {
         mLightPositionOverride = null;
         setLightGizmoDirection(gl, LIGHT_POSITION);   // 离开镜头光晕 Demo：光源标志复位
@@ -3026,6 +3025,7 @@ function switchDemo(demoId) {
     document.getElementById("id_envmap_demo").style.display = 'none';
     document.getElementById("id_stencil_demo").style.display = 'none';
     document.getElementById("id_kernel_effect_demo").style.display = 'none';
+    document.getElementById("id_lensflare_demo").style.display = 'none';
     document.getElementById("id_gamma_demo").style.display = 'none';
     document.getElementById("id_lod_demo").style.display = 'none';
     document.getElementById("id_octree_demo").style.display = 'none';
@@ -3804,7 +3804,10 @@ function switchDemo(demoId) {
             setLightGizmoDirection(gl, mLightPositionOverride);
             mNeedDrawFighter = true;
             mNeedDrawAtmosphere = true;
-            mNeedDrawLensFlare = true;
+            // 以章节里的开关为准（默认勾选 = 开启）
+            var lensFlareCb = document.getElementById('id_lensflare_enable');
+            mNeedDrawLensFlare = lensFlareCb ? lensFlareCb.checked : true;
+            document.getElementById('id_lensflare_demo').style.display = 'flex';
             document.getElementById("id_shadowdemo").style.display = 'flex';
             updateLightShader("shadowDemo");
             if (null == mUILensFlare) {

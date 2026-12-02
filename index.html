@@ -365,8 +365,8 @@
         </style>
         <script src="base/GLCanvas.js"></script>
         <script src="scene/SkyBoxModule.js"></script>
-        <script src="scene/AtmosphereModule.js?v=atmo4"></script>
-        <script src="scene/LensFlareModule.js"></script>
+        <script src="scene/AtmosphereModule.js?v=atmo5"></script>
+        <script src="scene/LensFlareModule.js?v=lf2"></script>
         <script src="scene/ShadowModule.js"></script>
         <script src="scene/TerrainModule.js"></script>
         <script src="scene/VideoModule.js"></script>
@@ -396,7 +396,7 @@
         <script src="scene/InfiniteTerrainModule.js"></script>
         <script src="scene/OctreeModule.js"></script>
         <script src="scene/AirCombatModule.js"></script>
-        <script src="learnOpenGLES.js?v=nr8"></script>
+        <script src="learnOpenGLES.js?v=nr9"></script>
     </head>
 
     <body onload="onSurfaceCreated('glcanvas');"
@@ -1315,6 +1315,12 @@ void main() {
                         </textarea>
                     </div>
                 </div>
+            </div>
+        </div>
+        <div id="id_lensflare_demo">
+            <h4 style="width: var(--sidebar-width); background: #ffffff" data-lang="lens_flare">镜头光晕</h4>
+            <div style="border: 1px solid #cccccc; width: 22em;">
+                <input type="checkbox" id="id_lensflare_enable" checked onchange="updateLensFlareOptions()"/><span data-lang="lensflare_enable">开启镜头光晕</span><br>
             </div>
         </div>
         <div id="id_lensflare_blog"></div>
