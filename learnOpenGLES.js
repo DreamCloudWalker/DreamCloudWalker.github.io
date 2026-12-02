@@ -57,6 +57,9 @@ const DEFAULT_RTT_RESOLUTION = 256;
 // basic
 var mGLCanvas = null;
 var mGLView = null;
+// 编解码 demo：待抓取的左窗口像素回调。WebGL 未开启 preserveDrawingBuffer，
+// 必须在 drawScene 之后、同一帧内 readPixels，因此由渲染循环在帧尾处理。
+var mPendingCodecCapture = null;
 // Initialize the GL context
 var mOneSecThen = 0;
 var mBasicProgram = null;
@@ -352,6 +355,7 @@ var mUINeRF = null;
 var mUIGaussianSplat = null;
 var mUISkeletal = null;
 var mUIHybrid = null;
+var mUICodec = null;
 var mUILensFlare = null;
 // language
 var language_pack = {
@@ -590,6 +594,23 @@ class GLScene extends GLCanvas {
         // draw scene（调试模式下测量 CPU 帧耗时，供统计面板显示）
         var _t0 = (typeof performance !== 'undefined') ? performance.now() : Date.now();
         drawScene(gl, mBasicProgram, mBasicTexProgram, mDiffuseLightingProgram, now, deltaTime);
+
+        // 编解码 demo：本帧左窗口已绘制完成，立即 readPixels 才能拿到画面内容。
+        // readPixels 以左下角为原点，采集到的像素行是倒序的，翻转工作交给 CodecModule。
+        if (mPendingCodecCapture) {
+            var _capCb = mPendingCodecCapture;
+            mPendingCodecCapture = null;
+            try {
+                var _capW = Math.max(1, mViewportWidth | 0);
+                var _capH = Math.max(1, mViewportHeight | 0);
+                var _capBuf = new Uint8Array(_capW * _capH * 4);
+                gl.readPixels(0, 0, _capW, _capH, gl.RGBA, gl.UNSIGNED_BYTE, _capBuf);
+                _capCb(_capBuf, _capW, _capH);
+            } catch (e) {
+                console.error('[Codec] readPixels 失败', e);
+            }
+        }
+
         if (mDebugWireframe) {
             var _t1 = (typeof performance !== 'undefined') ? performance.now() : Date.now();
             updateStatsPanel(_t1 - _t0);
@@ -3145,6 +3166,9 @@ function switchDemo(demoId) {
     document.getElementById("id_skel_blog").style.display = 'none';
     document.getElementById("id_hybrid_demo").style.display = 'none';
     document.getElementById("id_hybrid_blog").style.display = 'none';
+    document.getElementById("id_codec_demo").style.display = 'none';
+    document.getElementById("id_codec_blog").style.display = 'none';
+    if (App.JpegCodec) App.JpegCodec.onLeave();
 
     // 统一复位模型/视图/投影矩阵到默认状态，保证每次进入任意 demo 都从「首次进入」的
     // 初始位姿开始。之前 CobraManeuvre 等 demo 会遗留相机位姿与 mCobra*Offset 偏移，
@@ -3426,6 +3450,26 @@ function switchDemo(demoId) {
                 }
             }
             if (mUIHybrid) mUIHybrid.style.display = 'block';
+            break;
+        case 'JpegCodec':
+            // 编解码：左窗口渲染战机，画面上方由 CodecModule 读取像素并编码成 720×720 JPEG。
+            // 天空使用程序化动态大气，不启用天空盒（与项目约定一致）。
+            resumeMVPMatrix(true);
+            mNeedDrawFighter = true;
+            mNeedDrawAtmosphere = true;
+            document.getElementById("id_codec_demo").style.display = 'flex';
+            if (null == mUICodec) {
+                mUICodec = document.getElementById("id_codec_blog");
+                var mrCodec = new XMLHttpRequest();
+                mrCodec.open('get', './blog/jpegCodec.md', false);
+                mrCodec.send();
+                if (mrCodec.status === 200 && mrCodec.responseText) {
+                    mUICodec.innerHTML = renderMarkdown(mrCodec.responseText);
+                    postProcessBlog(mUICodec);
+                }
+            }
+            if (mUICodec) mUICodec.style.display = 'block';
+            if (App.JpegCodec) App.JpegCodec.onEnter();
             break;
         case 'Shader':
             resumeMVPMatrix(false);

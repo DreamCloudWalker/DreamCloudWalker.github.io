@@ -305,6 +305,299 @@
             div#id_hdr_demo {
                 display: none;
             }
+            /* ── 编解码 / JPEG 教学 Demo ── */
+            div#id_codec_demo {
+                display: none;
+                flex-direction: column;
+                gap: 12px;
+            }
+            .codec-toolbar {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 12px;
+                font-size: 13px;
+                color: var(--text-secondary);
+            }
+            .codec-btn {
+                padding: 7px 14px;
+                border: 1px solid #c9d4e0;
+                border-radius: 6px;
+                background: #fff;
+                color: var(--text-primary);
+                font-size: 13px;
+                font-family: inherit;
+                cursor: pointer;
+                transition: background 0.15s ease, border-color 0.15s ease;
+            }
+            .codec-btn:hover {
+                border-color: var(--accent);
+                color: var(--accent);
+            }
+            .codec-btn.primary {
+                background: var(--accent);
+                border-color: var(--accent);
+                color: #fff;
+            }
+            .codec-btn.primary:hover {
+                background: #0059d6;
+                color: #fff;
+            }
+            .codec-field {
+                display: inline-flex;
+                align-items: center;
+                gap: 6px;
+                white-space: nowrap;
+            }
+            .codec-field input[type="range"] {
+                width: 120px;
+            }
+            .codec-status {
+                margin-left: auto;
+                font-size: 12px;
+                color: #86909c;
+                font-variant-numeric: tabular-nums;
+            }
+            .codec-flow {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 5px;
+            }
+            .codec-flow-btn {
+                padding: 5px 10px;
+                border: 1px solid var(--border-subtle);
+                border-radius: 14px;
+                background: #fff;
+                color: var(--text-secondary);
+                font-size: 12px;
+                font-family: inherit;
+                cursor: pointer;
+            }
+            .codec-flow-btn:hover {
+                border-color: var(--accent);
+                color: var(--accent);
+            }
+            .codec-flow-btn.active {
+                background: var(--accent);
+                border-color: var(--accent);
+                color: #fff;
+                font-weight: 600;
+            }
+            .codec-flow-arrow {
+                color: #c9d4e0;
+                font-size: 12px;
+            }
+            .codec-main {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: flex-start;
+                gap: 16px;
+            }
+            .codec-preview-col {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 12px;
+            }
+            .codec-card {
+                border: 1px solid var(--border-subtle);
+                border-radius: 8px;
+                padding: 8px;
+                background: #fbfcfe;
+            }
+            .codec-card-title {
+                font-size: 12px;
+                font-weight: 600;
+                color: var(--text-primary);
+                margin-bottom: 6px;
+            }
+            .codec-sub {
+                font-weight: 400;
+                color: #86909c;
+                font-size: 11px;
+            }
+            .codec-canvas-wrap {
+                line-height: 0;
+            }
+            .codec-canvas-wrap canvas {
+                width: 300px;
+                max-width: 40vw;
+                height: auto;
+                border-radius: 4px;
+                background: #fff;
+                cursor: crosshair;
+            }
+            .codec-card-hint {
+                font-size: 11px;
+                color: #86909c;
+                margin-top: 6px;
+            }
+            .codec-zoom-row {
+                display: flex;
+                align-items: center;
+                gap: 10px;
+                margin-top: 8px;
+            }
+            .codec-zoom-row canvas {
+                width: 96px;
+                height: 96px;
+                border: 1px solid var(--border-subtle);
+                border-radius: 4px;
+                background: #fff;
+                image-rendering: pixelated;
+            }
+            .codec-zoom-cap {
+                font-size: 11px;
+                color: #86909c;
+                line-height: 1.6;
+            }
+            .codec-zoom-cap b {
+                display: block;
+                font-family: Menlo, Consolas, monospace;
+                font-size: 12px;
+                color: var(--text-primary);
+            }
+            .codec-detail {
+                flex: 1;
+                min-width: 360px;
+                font-size: 13px;
+                line-height: 1.7;
+                color: var(--text-primary);
+            }
+            .codec-detail h4 {
+                margin: 0 0 8px;
+                font-size: 15px;
+            }
+            .codec-detail p {
+                margin: 6px 0;
+                color: var(--text-secondary);
+            }
+            .codec-detail code {
+                background: #f2f3f5;
+                padding: 1px 4px;
+                border-radius: 3px;
+                font-size: 12px;
+            }
+            .codec-empty {
+                color: #86909c;
+                padding: 24px 0;
+            }
+            .codec-formula {
+                font-family: Menlo, Consolas, monospace;
+                background: #f6f8fa;
+                border: 1px solid var(--border-subtle);
+                border-radius: 6px;
+                padding: 8px 10px;
+                margin: 8px 0;
+                overflow-x: auto;
+                font-size: 12px;
+                line-height: 1.7;
+                color: var(--text-primary);
+            }
+            .codec-matrix-row {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 12px;
+                margin: 10px 0;
+            }
+            .codec-matrix-box {
+                display: flex;
+                flex-direction: column;
+                gap: 4px;
+            }
+            .codec-matrix-cap {
+                font-size: 11px;
+                color: #86909c;
+            }
+            .codec-matrix-box canvas {
+                background: #fff;
+                border: 1px solid var(--border-subtle);
+                border-radius: 4px;
+                max-width: 100%;
+            }
+            .codec-chips {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 3px;
+                margin: 8px 0;
+            }
+            .codec-chip {
+                font-family: Menlo, Consolas, monospace;
+                font-size: 10px;
+                padding: 1px 4px;
+                border-radius: 3px;
+                background: #f2f3f5;
+                color: #86909c;
+            }
+            .codec-chip.nz {
+                background: #e8f3ff;
+                color: var(--accent);
+                font-weight: 600;
+            }
+            .codec-chip.done {
+                background: #dcecff;
+                color: #4e5969;
+            }
+            .codec-chip.current {
+                background: #ff3b30;
+                color: #fff;
+                font-weight: 700;
+            }
+            .codec-zig-control {
+                display: flex;
+                align-items: center;
+                gap: 12px;
+                margin: 8px 0;
+            }
+            .codec-zig-now {
+                font-family: Menlo, Consolas, monospace;
+                font-size: 12px;
+                color: #ff3b30;
+            }
+            .codec-tokens {
+                border-collapse: collapse;
+                font-size: 11px;
+                margin: 8px 0;
+            }
+            .codec-tokens th,
+            .codec-tokens td {
+                border: 1px solid var(--border-subtle);
+                padding: 3px 7px;
+                text-align: left;
+            }
+            .codec-tokens th {
+                background: #f5f7fa;
+            }
+            .codec-tokens code {
+                background: none;
+                padding: 0;
+            }
+            .codec-hex {
+                font-family: Menlo, Consolas, monospace;
+                font-size: 11px;
+                background: #0d1117;
+                color: #c9d1d9;
+                border-radius: 6px;
+                padding: 10px;
+                overflow-x: auto;
+                line-height: 1.5;
+                margin: 8px 0;
+            }
+            .codec-metric {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 18px;
+                margin: 10px 0;
+                font-size: 12px;
+                color: var(--text-secondary);
+            }
+            .codec-metric b {
+                color: var(--accent);
+            }
+            .codec-note {
+                font-size: 12px;
+                color: #86909c;
+            }
             .skel-clip-btn {
                 background: #eef1f4; border: 1px solid #cbd3db; border-radius: 4px;
                 padding: 3px 10px; cursor: pointer; font-size: 12px; color: #2c3e50;
@@ -396,7 +689,9 @@
         <script src="scene/InfiniteTerrainModule.js"></script>
         <script src="scene/OctreeModule.js"></script>
         <script src="scene/AirCombatModule.js"></script>
-        <script src="learnOpenGLES.js?v=nr9"></script>
+        <script src="scene/JpegCodec.js?v=codec1"></script>
+        <script src="scene/CodecModule.js?v=codec5"></script>
+        <script src="learnOpenGLES.js?v=nr10"></script>
     </head>
 
     <body onload="onSurfaceCreated('glcanvas');"
@@ -491,6 +786,11 @@
                                 <li><a href="#TOC4.3" onclick="switchDemo('NeRF')" data-lang="nerf">神经辐射场(NeRF)</a></li>
                                 <li><a href="#TOC4.4" onclick="switchDemo('GaussianSplat')" data-lang="gaussian_splat">高斯泼溅(3DGS)</a></li>
                                 <li><a href="#TOC4.6" onclick="switchDemo('HybridRender')" data-lang="hybrid_render">混合渲染器</a></li>
+                            </ul>
+                        </li>
+                        <li data-lang="codec">编解码</li>
+                            <ul>
+                                <li><a href="#TOC4.7" onclick="switchDemo('JpegCodec')" data-lang="jpeg_codec">JPEG 编解码</a></li>
                             </ul>
                         </li>
                         <li data-lang="works">作品</li>
@@ -1694,6 +1994,52 @@ void main() {
             </div>
         </div>
         <div id="id_hybrid_blog"></div>
+        <div id="id_codec_demo">
+            <div class="codec-toolbar">
+                <button type="button" id="id_codec_capture" class="codec-btn primary"
+                        onclick="App.JpegCodec.captureAndEncode(true)" data-lang="codec_capture">抓取左窗口 → 编码并保存 JPG</button>
+                <button type="button" id="id_codec_reencode" class="codec-btn"
+                        onclick="App.JpegCodec.reencode()" data-lang="codec_reencode">按当前参数重新编码</button>
+                <label class="codec-field">
+                    <span data-lang="codec_quality">质量</span>
+                    <input type="range" id="id_codec_quality" min="10" max="95" step="1" value="80"/>
+                    <span id="id_codec_quality_v">80</span>
+                </label>
+                <label class="codec-field">
+                    <input type="checkbox" id="id_codec_subsample" checked/>
+                    <span data-lang="codec_subsample">4:2:0 色度下采样</span>
+                </label>
+                <span id="id_codec_status" class="codec-status" data-lang="codec_wait">等待抓取…</span>
+            </div>
+            <div class="codec-flow" id="id_codec_flow"></div>
+            <div class="codec-main">
+                <div class="codec-preview-col">
+                    <div class="codec-card">
+                        <div class="codec-card-title"><span data-lang="codec_origin">左窗口原图</span> <span class="codec-sub">720 × 720</span></div>
+                        <div class="codec-canvas-wrap">
+                            <canvas id="id_codec_src_canvas" width="300" height="300" title="点击选择 8×8 区块"></canvas>
+                        </div>
+                        <div class="codec-card-hint" data-lang="codec_click_hint">移动鼠标预览、点击图像选择要剖析的 8×8 区块</div>
+                        <div class="codec-zoom-row">
+                            <canvas id="id_codec_zoom_canvas" width="96" height="96"></canvas>
+                            <div class="codec-zoom-cap">
+                                <span data-lang="codec_selection">当前区块</span>
+                                <b id="id_codec_sel_hint">—</b>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="codec-card">
+                        <div class="codec-card-title"><span data-lang="codec_rebuilt">解码重建</span> <span class="codec-sub" data-lang="codec_after_jpeg">JPEG 解压后</span></div>
+                        <div class="codec-canvas-wrap">
+                            <canvas id="id_codec_dec_canvas" width="300" height="300"></canvas>
+                        </div>
+                        <div class="codec-card-hint" id="id_codec_metric">—</div>
+                    </div>
+                </div>
+                <div class="codec-detail" id="id_codec_detail"></div>
+            </div>
+        </div>
+        <div id="id_codec_blog"></div>
         <div id="id_yuv_video">
             <div>
                 <button style="display:block; width: 200px; height: 30px" onclick="updateYUVVideoShader()" data-lang="compile_and_run">编译并运行</button>
