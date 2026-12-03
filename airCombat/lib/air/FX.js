@@ -18,6 +18,10 @@ import { loadTexture } from './Assets.js';
 const _v = new Vector3();
 const _q = new Quaternion();
 
+// 爆炸序列帧在主站 texture/ 下，本文件在 airCombat/lib/air/ —— 必须按模块位置解析，
+// 裸相对串会相对 document 解析，站点挂到子路径时会 404（飞机没了/火球没了）。
+const EXPLOSION_URL = new URL( '../../../texture/explosion.png', import.meta.url ).href;
+
 // ---------------------------------------------------------------- 发光片材质
 function glowMaterial( name, blending ) {
 
@@ -226,7 +230,7 @@ export class GlowPool {
 // ---------------------------------------------------------------- 序列帧火球
 export class Fireball {
 
-	constructor( { scene, url = '../../../texture/explosion.png', cols = 8, rows = 5, fps = 30 } ) {
+	constructor( { scene, url = EXPLOSION_URL, cols = 8, rows = 5, fps = 30 } ) {
 
 		this.cols = cols;
 		this.rows = rows;

@@ -58,6 +58,13 @@ import { FX } from './FX.js';
 
 const _up = new Vector3( 0, 1, 0 );
 
+// 飞机模型/贴图在仓库根目录，而本文件在 airCombat/lib/air/ —— 必须按 **模块自身**
+// 位置解析路径。写成裸相对串的话 fetch 会相对 document（airCombatWebGPU.html）解析：
+// 站点部署在根目录时 `../../../` 被裁掉刚好落在正确位置（能侥幸跑通），
+// 一旦挂到子路径（DreamSite 的 /dreamCloudWalker/）就会越过挂载点 404。
+const MODEL_URL = new URL( '../../../model/Su-27.obj', import.meta.url ).href;
+const TEX_URL = new URL( '../../../texture/Su-27_diffuse.png', import.meta.url ).href;
+
 // 弹射各阶段的屏幕提示
 const TIPS = {
 	eject: '弹射逃生！',
@@ -233,11 +240,17 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		this.flight = new Flight( { scene, terrainData: this.terrainData, fx: this.fx } );
 		try {
 
-			await this.flight.load( '../../../model/Su-27.obj', '../../../texture/Su-27_diffuse.png' );
+			await this.flight.load( MODEL_URL, TEX_URL );
 
 		} catch ( e ) {
 
-			console.warn( 'Su-27 载入失败：', e );
+			// 不能只 warn 了事：站点被挂到子路径（DreamSite 的 /dreamCloudWalker/）时，
+			// 相对 document 的 ../../../ 会越过挂载点打到站点根，模型 404 而场景照常渲染 ——
+			// 表现就是"海洋岛屿都在，唯独没有飞机"，肉眼根本查不出来。
+			console.error( 'Su-27 载入失败：', MODEL_URL, e );
+			this.loadError = '飞机模型载入失败：' + MODEL_URL;
+			const el = typeof document !== 'undefined' && document.getElementById( 'warn' );
+			if ( el ) { el.textContent = this.loadError; el.style.display = 'block'; }
 
 		}
 
@@ -486,8 +499,11 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 
 		const i = this.input, f = this.flight;
 		let roll = 0, pitch = 0, yaw = 0;
-		if ( i.down( 'KeyA' ) || i.down( 'ArrowLeft' ) ) roll -= 1;
-		if ( i.down( 'KeyD' ) || i.down( 'ArrowRight' ) ) roll += 1;
+		// 滚转方向：A = 左桶滚（左翼下沉），D = 右桶滚。
+		// 注意这里 rates.roll 的正负号与"机身右翼抬高"同号（绕 +Z 正向），
+		// 所以左滚要取 +1 —— 反向的话 A/D 观感是反的。
+		if ( i.down( 'KeyA' ) || i.down( 'ArrowLeft' ) ) roll += 1;
+		if ( i.down( 'KeyD' ) || i.down( 'ArrowRight' ) ) roll -= 1;
 		if ( i.down( 'KeyW' ) || i.down( 'ArrowUp' ) ) pitch -= 1;
 		if ( i.down( 'KeyS' ) || i.down( 'ArrowDown' ) ) pitch += 1;
 		if ( i.down( 'KeyQ' ) ) yaw -= 1;

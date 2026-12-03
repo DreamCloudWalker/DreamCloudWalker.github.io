@@ -20,6 +20,12 @@
 		text-shadow: 0 2px 18px rgba(0, 0, 0, 0.8), 0 0 30px rgba(255, 150, 60, 0.35);
 		opacity: 0; transition: opacity .25s ease, transform .25s ease; pointer-events: none; }
 	#tip.on { opacity: 1; transform: translate(-50%, 0) scale(1); }
+	/* 运行期警告（如飞机模型 404）：必须挂在 loader 外面 —— loader 完成后
+	   opacity:0，写在里面的错误信息等于看不见，只会表现为"场景里少了东西"。 */
+	#warn { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 14;
+		max-width: min(620px, 80vw); padding: 10px 16px; border-radius: 8px; display: none;
+		background: rgba(40, 10, 6, 0.82); color: #ffc6bb; border: 1px solid rgba(255, 120, 90, 0.35);
+		font: 500 13px/1.6 ui-monospace, "SF Mono", Menlo, monospace; text-align: center; pointer-events: none; }
 	#loader { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center;
 		justify-content: center; gap: 14px; background: #060b10; color: #cfdde8;
 		font: 500 13px/1.6 ui-monospace, "SF Mono", Menlo, monospace; transition: opacity .5s ease; }
@@ -37,6 +43,7 @@
 <div id="fps" class="hud">-- fps</div>
 <div id="tel" class="hud">高度 -- m　速度 -- km/h</div>
 <div id="tip"></div>
+<div id="warn"></div>
 <div id="keys" class="hud">
 	<b>W/S</b> 俯仰　<b>A/D</b> 滚转　<b>Q/E</b> 偏航　<b>Shift</b> 加速　<b>F</b> 弹射　<b>R</b> 重生　<b>T</b> 昼夜
 </div>
