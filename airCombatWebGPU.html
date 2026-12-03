@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<link rel="icon" href="data:," />
+<title>空战模拟 · WebGPU</title>
+<style>
+	html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #05080c; }
+	#app, #app canvas { display: block; width: 100%; height: 100%; }
+	.hud { position: absolute; z-index: 10; color: #dfeaf4; font: 500 12px/1.55 ui-monospace, "SF Mono", Menlo, monospace;
+		background: rgba(8, 14, 20, 0.55); border: 1px solid rgba(140, 180, 210, 0.18); border-radius: 8px;
+		padding: 8px 12px; pointer-events: none; letter-spacing: 0.02em; }
+	#fps { top: 12px; left: 12px; }
+	#tel { top: 12px; right: 12px; text-align: right; color: #bfe0f2; }
+	#keys { bottom: 12px; left: 12px; color: #a9bccb; }
+	#keys b { color: #eaf4ff; font-weight: 500; }
+	#tip { position: absolute; left: 50%; top: 12%; transform: translate(-50%, 0) scale(0.96); z-index: 12;
+		color: #ffe9c9; font: 500 22px/1.4 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.18em;
+		text-shadow: 0 2px 18px rgba(0, 0, 0, 0.8), 0 0 30px rgba(255, 150, 60, 0.35);
+		opacity: 0; transition: opacity .25s ease, transform .25s ease; pointer-events: none; }
+	#tip.on { opacity: 1; transform: translate(-50%, 0) scale(1); }
+	#loader { position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center;
+		justify-content: center; gap: 14px; background: #060b10; color: #cfdde8;
+		font: 500 13px/1.6 ui-monospace, "SF Mono", Menlo, monospace; transition: opacity .5s ease; }
+	#loader.done { opacity: 0; pointer-events: none; }
+	#loader h1 { margin: 0; font-size: 17px; font-weight: 500; letter-spacing: 0.16em; }
+	#bar { width: min(420px, 70vw); height: 3px; background: #16222d; border-radius: 2px; overflow: hidden; }
+	#fill { width: 0; height: 100%; background: #79b6e0; transition: width .25s ease; }
+	#stage { font-size: 12px; color: #7f95a6; height: 18px; }
+	#err { max-width: 560px; color: #ffb4a8; font-size: 12px; text-align: center; display: none; }
+	body.embed #keys { display: none; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="fps" class="hud">-- fps</div>
+<div id="tel" class="hud">高度 -- m　速度 -- km/h</div>
+<div id="tip"></div>
+<div id="keys" class="hud">
+	<b>W/S</b> 俯仰　<b>A/D</b> 滚转　<b>Q/E</b> 偏航　<b>Shift</b> 加速　<b>F</b> 弹射　<b>R</b> 重生　<b>T</b> 昼夜
+</div>
+<div id="loader">
+	<h1>空战模拟 · WEBGPU</h1>
+	<div id="bar"><div id="fill"></div></div>
+	<div id="stage">初始化…</div>
+	<div id="err"></div>
+</div>
+
+<script type="module">
+const qs = new URLSearchParams( location.search );
+if ( qs.has( 'embed' ) ) document.body.classList.add( 'embed' );
+
+const $ = ( id ) => document.getElementById( id );
+const fill = $ ( 'fill' ), stage = $ ( 'stage' ), errBox = $ ( 'err' ), loader = $ ( 'loader' ), fpsEl = $ ( 'fps' ), telEl = $ ( 'tel' );
+
+function fail( msg ) {
+	errBox.style.display = 'block';
+	errBox.textContent = msg;
+	stage.textContent = '无法启动';
+}
+
+window.addEventListener( 'error', ( e ) => console.error( e.message ) );
+window.addEventListener( 'unhandledrejection', ( e ) => console.error( e.reason ) );
+
+if ( ! navigator.gpu ) {
+	fail( '这个浏览器没有 WebGPU。需要 Chrome / Edge 113+ 或 Safari 18+（本页面与主站的 WebGL 演示是两套渲染后端）。' );
+} else {
+	const { AirApp } = await import( './airCombat/lib/air/AirApp.js' );
+	const app = new AirApp();
+	window.__airApp = app;
+	let fpsAcc = 0, fpsN = 0, fpsWorst = 0;
+	try {
+		await app.init( ( p, text ) => {
+			fill.style.width = ( p * 100 ).toFixed( 1 ) + '%';
+			if ( text ) stage.textContent = text;
+		} );
+	} catch ( e ) {
+		console.error( e );
+		fail( '初始化失败：' + ( e && e.message ? e.message : e ) );
+		throw e;
+	}
+	fill.style.width = '100%';
+	stage.textContent = '就绪';
+	loader.classList.add( 'done' );
+	app.start();
+
+	// 简易 FPS（tidewater 的 App.updateFPS 依赖 #fps 元素，这里自己算，避免动上游代码）
+	const tick = () => {
+		const now = performance.now();
+		if ( ! app._lastT ) app._lastT = now;
+		const dt = ( now - app._lastT ) / 1000;
+		app._lastT = now;
+		fpsAcc += dt; fpsN ++; fpsWorst = Math.max( fpsWorst, dt );
+		if ( fpsAcc >= 0.5 ) {
+			fpsEl.textContent = `${ ( fpsN / fpsAcc ).toFixed( 0 ) } fps · ${ ( 1000 * fpsAcc / fpsN ).toFixed( 1 ) } ms · max ${ ( fpsWorst * 1000 ).toFixed( 1 ) } ms`;
+			fpsAcc = 0; fpsN = 0; fpsWorst = 0;
+			const tel = app.flight && app.flight.telemetry;
+			if ( tel ) {
+				const state = tel.phase === 'chute' ? '开伞缓降' : tel.phase === 'eject' ? '弹射中' : '';
+				telEl.textContent = `高度 ${ tel.alt.toFixed( 0 ) } m　速度 ${ tel.kmh.toFixed( 0 ) } km/h　离岛 ${ ( tel.dist / 1000 ).toFixed( 2 ) } km` + ( state ? `　${ state }` : '' );
+			}
+		}
+		requestAnimationFrame( tick );
+	};
+	requestAnimationFrame( tick );
+}
+</script>
+</body>
+</html>

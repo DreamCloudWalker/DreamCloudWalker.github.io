@@ -3158,6 +3158,8 @@ function switchDemo(demoId) {
     if (_embed) _embed.style.display = 'none';
     if (_embedFrame && _embedFrame.getAttribute('src')) _embedFrame.removeAttribute('src');
     if (_canvasBox) _canvasBox.style.display = '';
+    // 从嵌入型 demo 切回来时恢复主画布渲染（进入时在对应 case 里暂停）
+    if (glConfig && glConfig.instance && glConfig.instance.setSuspended) glConfig.instance.setSuspended(false);
     document.getElementById("id_nerf_demo").style.display = 'none';
     document.getElementById("id_gs_demo").style.display = 'none';
     document.getElementById("id_nerf_blog").style.display = 'none';
@@ -3339,6 +3341,36 @@ function switchDemo(demoId) {
             mUIOctree.style.display = 'block';
             break;
         case 'AirCombat':
+            // 空战模拟默认走 WebGPU 版（airCombatWebGPU.html）：主画布是 WebGL1 上下文，取不到
+            // WebGPU，所以隐藏主画布用 iframe(embed) 承载独立页面 —— 与 NeRF / GaussianSplat /
+            // SkeletalAnim / HybridRender 同一条既定路径。
+            // 想对比旧的 WebGL 实现：地址后加 ?aircombat=webgl
+            if (new URLSearchParams(location.search).get('aircombat') !== 'webgl') {
+                if (_canvasBox) _canvasBox.style.display = 'none';
+                // 主画布藏起来了但渲染循环还在跑，会和 iframe 里的 WebGPU 抢 GPU —— 直接停掉
+                if (glConfig && glConfig.instance && glConfig.instance.setSuspended) glConfig.instance.setSuspended(true);
+                if (_embed) _embed.style.display = '';
+                if (_embedFrame) {
+                    // 空战视野是"从空中俯瞰岛屿"，窗口矮了会把海天线压掉，机身也只剩一点点大；
+                    // 高度按视口高度给（76vh，夹在 520–860 之间），比其它 demo 的固定 560 更高。
+                    _embedFrame.style.height = 'clamp(520px, 76vh, 860px)';
+                    _embedFrame.src = 'airCombatWebGPU.html?embed=1&t=' + Date.now();
+                }
+                document.getElementById("id_aircombat_demo").style.display = 'flex';
+                if (null == mUIAirCombat) {
+                    mUIAirCombat = document.getElementById("id_aircombat_blog");
+                    var mrW = new XMLHttpRequest();
+                    mrW.open('get', './blog/airCombat.md', false);
+                    mrW.send();
+                    if (mrW.status === 200 && mrW.responseText) {
+                        mUIAirCombat.innerHTML = renderMarkdown(mrW.responseText);
+
+                        postProcessBlog(mUIAirCombat);
+                    }
+                }
+                if (mUIAirCombat) mUIAirCombat.style.display = 'block';
+                break;
+            }
             resumeMVPMatrix(true);
             mNeedDrawAirCombat = true;
             mNeedDrawFighter = true;     // 复用飞机模型

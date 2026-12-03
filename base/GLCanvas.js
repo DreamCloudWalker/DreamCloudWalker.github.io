@@ -88,8 +88,24 @@ class GLCanvas {
         this.onGLDestoryed();
     }
   
+    // 暂停 / 恢复主画布渲染。
+    // 嵌入型 demo（空战 WebGPU 版、NeRF、GaussianSplat 等）用 iframe 盖住主画布时，
+    // 主画布虽然被 display:none 隐藏，渲染循环仍在跑 —— 每帧白烧一份全屏 WebGL，
+    // 和 iframe 里的 WebGPU 抢 GPU（实测主画布仍在跑 19 fps，空战被压到 33 fps）。
+    setSuspended(suspended) {
+        if (!instance)
+            return;
+        suspended = !!suspended;
+        if (instance.mSuspended === suspended)
+            return;
+        instance.mSuspended = suspended;
+        if (!suspended) instance.requestRender();
+    }
+
     requestRender() {
         if (!instance.mIsGLValid)
+            return;
+        if (instance.mSuspended)
             return;
         // 防止多个 requestAnimationFrame 回调同时排队 —— 否则在每帧都调用
         // requestRender 的连续渲染（如惯性、拖动）场景下回调会指数级堆积，导致卡顿。

@@ -1,0 +1,790 @@
+// 空战飞行模型 + 追尾/弹射相机 + Su-27 装配（舵面铰链、弹射座舱盖/座椅/飞行员）。
+//
+// 坐标约定沿用飞机模型：机头 -Z、上方 +Y、右翼 +X（/model/Su-27.obj 包围盒
+// x ∈ [-0.71, 0.71]、y ∈ [-0.19, 0.31]、z ∈ [-1.21, 0.93]，1 单位 ≈ 10 m）。
+//
+// 姿态用四元数维护（避免欧拉角万向节锁），每帧绕机体轴施加角速度；
+// 相机跟着机体但在"世界上下"和"机体上下"之间做混合，避免大滚转时天旋地转。
+//
+// 三个阶段：
+//   fly    正常飞行，尾焰常开；预测到即将撞地（或按 F）→ eject
+//   eject  座舱盖先掀飞(canopyT)，随后座椅+飞行员点火弹射，飞机失控俯冲
+//   chute  座椅到顶点后开伞，飞行员缓降；飞机已坠毁爆炸，一段时间后重生
+
+import { Group, Mesh, Quaternion, Vector3, Euler } from '../engine/index.js';
+import { standard } from '../materials/Materials.js';
+import { loadOBJ } from '../engine/loaders/OBJ.js';
+import { loadTexture } from './Assets.js';
+
+// ---------------------------------------------------------------- 可调参数
+export const FLIGHT = {
+	scale: 10.0,          // 模型单位 → 米（1 单位 = 10 m，机长约 21 m）
+	speed: 118.0,         // 巡航速度 m/s
+	boost: 1.9,           // 按住 Shift
+	rollRate: 2.3,        // rad/s
+	pitchRate: 1.0,
+	yawRate: 0.42,
+	smooth: 4.0,          // 操纵输入的平滑（1/s）
+	camBack: 34.0,        // 追尾距离（米）：机身占画面约三成宽，还能看清舵面与尾焰
+	camUp: 8.0,
+	camLook: 42.0,        // 注视点前移
+	camLag: 5.0,          // 相机跟随速度（1/s）
+	camRoll: 0.42,        // 相机"上"跟随机体滚转的比例（0=完全水平，1=完全跟机）
+	startAlt: 205.0,      // 初始高度（米，海平面 0）
+	crashClear: 4.0,      // 距地/距水面小于此值视为撞毁
+	// 岛屿半径软约束：飞出这个水平距离后自动缓缓转向岛心，避免整段演示只剩空海面
+	leash: 1200.0,
+	leashYaw: 1.0,        // 回岛的最大额外偏航角速度（rad/s）
+	leashRamp: 300.0,     // 超出 leash 多少米后回岛转向达到最大值
+	// ---- 弹射逃生 ----
+	ejectPredict: 4.5,    // 预测 N 秒内撞地 → 自动弹射
+	ejectMinClear: 22.0,  // 离地高度低于此值来不及弹（直接坠毁）
+	canopyT: 1.1,         // 座舱盖弹飞段时长（秒）
+	riseT: 3.2,           // 座椅升到顶点的时长（秒）→ 初速 = g·riseT
+	chuteHold: 7.0,       // 开伞后停留多久重生（秒）
+	gravity: 9.8,
+};
+
+const _fwd = new Vector3();
+const _up = new Vector3();
+const _right = new Vector3();
+const _tmp = new Vector3();
+const _tmp2 = new Vector3();
+const _q = new Quaternion();
+const _axisX = new Vector3( 1, 0, 0 );
+const _axisY = new Vector3( 0, 1, 0 );
+const _axisZ = new Vector3( 0, 0, 1 );
+const _worldUp = new Vector3( 0, 1, 0 );
+const _tmp3 = new Vector3();
+
+export class Flight {
+
+	constructor( { scene, terrainData, fx } ) {
+
+		this.scene = scene;
+		this.terrain = terrainData;
+		this.fx = fx;
+
+		this.group = new Group();
+		this.group.name = 'su27';
+		scene.add( this.group );
+
+		this.position = new Vector3( 60, FLIGHT.startAlt, 1500 );   // 从外海进场，正对岛屿(-z)
+		this.orientation = new Quaternion();
+		this.speed = FLIGHT.speed;
+		this.velocity = new Vector3();
+		this.alive = true;
+		this.crashes = 0;
+		this.crashT = 0;
+		this.phase = 'fly';
+
+		// 输入（弧度/秒的角速度目标）与平滑后的当前值
+		this.input = { roll: 0, pitch: 0, yaw: 0, boost: false };
+		this.rates = { roll: 0, pitch: 0, yaw: 0 };
+		this.surfaces = { elevator: 0, aileron: 0, rudder: 0 };
+
+		this._camPos = new Vector3();
+		this._camUp = new Vector3( 0, 1, 0 );
+		this._camInit = false;
+
+		this.parts = [];
+		this.hinges = [];
+		this.canopyParts = [];
+		this.seatMesh = null;
+		this.pilotMesh = null;
+		this.nozzles = [];
+		this.camPos = this._camPos;
+
+		// 弹射期状态
+		this.ejectNodes = [];
+		this.ejT = 0;
+		this.ejFwd = new Vector3( 0, 0, - 1 );
+		this.ejUp = new Vector3( 0, 1, 0 );
+		this.planeCrashed = false;
+		this.chuteOpen = false;
+		this.ejRespawn = 0;
+		this._specPos = new Vector3();
+		this._specLook = new Vector3();
+		this._specInit = false;
+		this.crashPos = new Vector3();
+		this.crashEjT = - 99;
+
+		// 外部回调（由 AirApp 挂上）
+		this.onExplode = null;    // ( pos, scale )
+		this.onEvent = null;      // ( kind, text )
+
+	}
+
+	// ------------------------------------------------------------ 载入模型
+	async load( objURL, texURL ) {
+
+		const obj = await loadOBJ( objURL );
+		// 整个 .mtl 只有一张漫反射贴图（其余是纯色），一次采样就够
+		const map = await loadTexture( texURL );
+		// 贴图本身偏暗（平均 sRGB ≈ 0.27），不补偿的话机身在高空就是一团黑影；
+		// metalness 也压低 —— 这架 Su-27 没有环境贴图，金属度高只会更黑。
+		const mat = standard( {
+			name: 'su27body',
+			color: 0xffffff,
+			roughness: 0.5,
+			metalness: 0.12,
+			textures: { planeMap: map },
+			surface: `
+	let c = textureSample( planeMap, smpAnisoRepeat, in.uv );
+	s.albedo = c.rgb * mat.color * 1.85;
+`,
+		} );
+		const glass = standard( {
+			name: 'su27glass', color: 0x0a0f14, roughness: 0.06, metalness: 0.0, opacity: 0.55, transparent: true,
+		} );
+
+		const HINGE_X = [ 'Elevator', 'Aileron', 'Flap', 'Volet', 'Brake' ];
+		const HINGE_Y = [ 'Rudder' ];
+		// 弹射件：座舱盖(含玻璃) / 座椅 / 飞行员 —— 各自单独留一个网格，弹射时整体脱离机身
+		const EJECT = { Canopy01: 'canopy', Glass_Canopy01: 'canopy', Eject_Seat01: 'seat', Pilot01: 'pilot' };
+
+		for ( const part of obj.parts ) {
+
+			// 部件名如 ElevatorL01 / RudderR01：去掉左右后缀和序号得到类别
+			const kind = part.object.replace( /[LR]?\d+$/, '' );
+			const isGlass = /glass/i.test( part.object ) || /glass/i.test( part.material );
+			const m = new Mesh( part.geometry, isGlass ? glass : mat );
+			m.name = part.name;
+			m.userData.object = part.object;
+
+			const ejectKind = EJECT[ part.object ];
+			// 铰链件：把几何移到枢轴原点，网格再放到枢轴上，之后只转网格
+			const axis = HINGE_X.includes( kind ) ? 'x' : ( HINGE_Y.includes( kind ) ? 'y' : null );
+			if ( axis && ! isGlass ) {
+
+				const bb = part.geometry.boundingBox;
+				const pivot = new Vector3().addVectors( bb.min, bb.max ).multiplyScalar( 0.5 );
+				part.geometry.translate( - pivot.x, - pivot.y, - pivot.z );
+				m.position.copy( pivot );
+				this.hinges.push( { mesh: m, axis, kind, base: pivot.clone() } );
+
+			} else if ( ejectKind ) {
+
+				// 弹射件也把几何移到自身中心，之后可以绕自己转
+				const bb = part.geometry.boundingBox;
+				const center = new Vector3().addVectors( bb.min, bb.max ).multiplyScalar( 0.5 );
+				part.geometry.translate( - center.x, - center.y, - center.z );
+				m.position.copy( center );
+				if ( ejectKind === 'canopy' ) this.canopyParts.push( m );
+				else if ( ejectKind === 'seat' ) this.seatMesh = m;
+				else this.pilotMesh = m;
+
+			}
+
+			// 双喷口：取发动机部件的最后端中心作为喷口位置（模型单位）
+			if ( part.object === 'EngineL01' || part.object === 'EngineR01' ) {
+
+				const bb = part.geometry.boundingBox;
+				this.nozzles.push( new Vector3(
+					( bb.min.x + bb.max.x ) * 0.5,
+					( bb.min.y + bb.max.y ) * 0.5,
+					bb.max.z - 0.02,
+				) );
+
+			}
+
+			this.group.add( m );
+			this.parts.push( m );
+
+		}
+
+		this.group.scale.setScalar( FLIGHT.scale );
+		this.applyTransform();
+		return this;
+
+	}
+
+	// ------------------------------------------------------------ 每帧
+	frame( dt, input ) {
+
+		const F = FLIGHT;
+		// 输入平滑（松键回零）
+		const k = 1 - Math.exp( - F.smooth * dt );
+		this.rates.roll += ( this.input.roll - this.rates.roll ) * k;
+		this.rates.pitch += ( this.input.pitch - this.rates.pitch ) * k;
+		this.rates.yaw += ( this.input.yaw - this.rates.yaw ) * k;
+
+		if ( this.phase !== 'fly' ) {
+
+			this._updateEject( dt );
+			return;
+
+		}
+
+		if ( ! this.alive ) {
+
+			this.crashT += dt;
+			if ( this.crashT > 2.2 ) this.respawn();
+			return;
+
+		}
+
+		// 绕机体轴施加角速度：先本体坐标系，避免万向节锁
+		_q.setFromAxisAngle( _axisZ, this.rates.roll * F.rollRate * dt );
+		this.orientation.multiply( _q ).normalize();
+		_q.setFromAxisAngle( _axisX, this.rates.pitch * F.pitchRate * dt );
+		this.orientation.multiply( _q ).normalize();
+		_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
+		_q.setFromAxisAngle( _axisY, ( this.rates.yaw * F.yawRate + this.leashTurn( _fwd ) ) * dt );
+		this.orientation.multiply( _q ).normalize();
+
+		// 前进
+		_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
+		this.speed = F.speed * ( input.boost ? F.boost : 1 );
+		this.velocity.copy( _fwd ).multiplyScalar( this.speed );
+		this.position.addScaledVector( this.velocity, dt );
+
+		this.applyTransform();
+		this.updateSurfaces( dt );
+		this._emitExhaust( dt, input.boost );
+
+		// 撞地判定：先看是否该弹射（还有时间），否则直接爆炸
+		const clearance = this.position.y - this.groundHeight();
+		if ( clearance < F.crashClear ) {
+
+			this._crash();
+			return;
+
+		}
+
+		const descent = - _fwd.y * this.speed;   // >0 正在下降
+		if ( descent > 1.0 && clearance > F.ejectMinClear && clearance / descent <= F.ejectPredict ) {
+
+			this.eject();
+			return;
+
+		}
+
+	}
+
+	// 尾焰：两个喷口各喷一束
+	_emitExhaust( dt, boost ) {
+
+		if ( ! this.fx ) return;
+		_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
+		// 一帧飞出去多远就沿尾迹铺多长，否则近距离看是一串白球
+		const trail = this.speed * dt * 1.1;
+		for ( const n of this.nozzles ) {
+
+			_tmp.copy( n ).multiplyScalar( FLIGHT.scale ).applyQuaternion( this.orientation ).add( this.position );
+			this.fx.emitExhaust( _tmp, _fwd, boost, dt / this.nozzles.length, trail );
+
+		}
+
+	}
+
+	groundHeight() {
+
+		const p = this.position;
+		const g = this.terrain ? this.terrain.heightAt( p.x, p.z ) : - 1e9;
+		return Math.max( g, 0 );   // 海平面 0
+
+	}
+
+	// 离岛太远时，缓缓把机头带回岛心。这是演示用的软约束（不是气动/物理），
+	// 否则一路直飞十几秒后画面里只剩海面和天空。返回额外的偏航角速度（rad/s）。
+	leashTurn( fwd ) {
+
+		const F = FLIGHT;
+		const d = Math.hypot( this.position.x, this.position.z );
+		if ( d < F.leash ) return 0;
+		// 机头朝向角的约定：forward = ( -sinθ, 0, -cosθ )，所以 cur = atan2( -fwd.x, -fwd.z )；
+		// 指向岛心的方向是 -position，对应 θ = atan2( x, z )。
+		const want = Math.atan2( this.position.x, this.position.z );
+		const cur = Math.atan2( - fwd.x, - fwd.z );
+		let diff = want - cur;
+		while ( diff > Math.PI ) diff -= Math.PI * 2;
+		while ( diff < - Math.PI ) diff += Math.PI * 2;
+		// 越远越急，最多 leashYaw
+		const w = Math.min( 1, ( d - F.leash ) / F.leashRamp );
+		return Math.max( - F.leashYaw, Math.min( F.leashYaw, diff * 2.5 ) ) * w;
+
+	}
+
+	// HUD 用：高度（米）、速度（km/h）、离岛距离（米）
+	get telemetry() {
+
+		const flying = this.phase === 'fly';
+		const p = ( ! flying && this.pilotNode ) ? this.pilotNode.node.position : this.position;
+		return {
+			alt: p.y,
+			kmh: flying ? this.speed * 3.6 : 0,
+			dist: Math.hypot( p.x, p.z ),
+			phase: this.phase,
+		};
+
+	}
+
+	applyTransform() {
+
+		this.group.position.copy( this.position );
+		this.group.quaternion.copy( this.orientation );
+
+	}
+
+	updateSurfaces( dt ) {
+
+		// 舵面偏角跟操纵输入同步（视觉用，最大 ±25°）
+		const max = 0.44;
+		const k = 1 - Math.exp( - 8 * dt );
+		this.surfaces.elevator += ( - this.rates.pitch * max - this.surfaces.elevator ) * k;
+		this.surfaces.aileron += ( this.rates.roll * max - this.surfaces.aileron ) * k;
+		this.surfaces.rudder += ( - this.rates.yaw * max - this.surfaces.rudder ) * k;
+
+		for ( const h of this.hinges ) {
+
+			// 按部件类别映射到操纵量：升降舵同向、副翼左右差动、方向舵同向；
+			// 襟翼/前缘缝翼/减速板在巡航里不动（这里保留网格不偏移，将来做起降再驱动）。
+			const object = h.mesh.userData.object || '';
+			let a = 0, sign = 1;
+			if ( h.kind === 'Elevator' ) a = this.surfaces.elevator;
+			else if ( h.kind === 'Rudder' ) a = this.surfaces.rudder;
+			else if ( h.kind === 'Aileron' ) {
+
+				a = this.surfaces.aileron;
+				sign = /R\d+$/.test( object ) ? - 1 : 1;
+
+			}
+
+			if ( h.axis === 'x' ) h.mesh.rotation.x = a * sign;
+			else h.mesh.rotation.y = a * sign;
+
+		}
+
+	}
+
+	// ------------------------------------------------------------ 坠毁
+	_crash() {
+
+		if ( ! this.alive ) return;
+		this.alive = false;
+		this.crashT = 0;
+		this.group.visible = false;
+		this.crashes ++;
+		if ( this.onExplode ) this.onExplode( this.position, 1.15 );
+		if ( this.onEvent ) this.onEvent( 'crash' );
+
+	}
+
+	// ------------------------------------------------------------ 弹射
+	// 把某个部件从机身摘出来，挂到一个独立节点上（世界位姿 = 飞机当前位姿）。
+	_detach( mesh, vel, spinAxis ) {
+
+		const node = new Group();
+		node.name = 'eject-' + ( mesh.userData.object || mesh.name );
+		node.position.copy( this.position );
+		node.quaternion.copy( this.orientation );
+		node.scale.setScalar( FLIGHT.scale );
+
+		const base = mesh.position.clone();
+		this.group.remove( mesh );
+		node.add( mesh );
+		mesh.position.copy( base );
+		mesh.quaternion.identity();
+		this.scene.add( node );
+
+		const n = { node, mesh, base, offset: base.clone().multiplyScalar( FLIGHT.scale ), vel: vel.clone(), spin: 0, spinAxis: spinAxis.clone() };
+		this.ejectNodes.push( n );
+		return n;
+
+	}
+
+	// 弹射件的真实世界位置：节点原点在弹射瞬间的机身中心，部件本身还有 base 偏移
+	// （座舱盖/座椅在机身上本来就不在原点）。相机、伞、地面夹紧都要用这个点。
+	_nodeWorld( n, out ) {
+
+		return out.copy( n.offset ).applyQuaternion( n.node.quaternion ).add( n.node.position );
+
+	}
+
+	eject() {
+
+		if ( this.phase !== 'fly' || ! this.alive ) return false;
+
+		this.phase = 'eject';
+		this.ejT = 0;
+		this.planeCrashed = false;
+		this.chuteOpen = false;
+		this.ejRespawn = 0;
+		this._specInit = false;
+		this.diveV = 0;
+
+		this.ejFwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
+		this.ejUp.set( 0, 1, 0 ).applyQuaternion( this.orientation );
+
+		// 座舱盖：继承载机前速 + 向上后掠弹开
+		const cv = new Vector3().copy( this.velocity ).multiplyScalar( 0.9 )
+			.addScaledVector( _worldUp, 13 ).addScaledVector( this.ejFwd, - 6 );
+		this.canopyNodes = this.canopyParts.map( ( m ) => this._detach( m, cv, _axisX ) );
+		this.seatNode = null;
+		this.pilotNode = null;
+
+		if ( this.onEvent ) this.onEvent( 'eject' );
+
+		return true;
+
+	}
+
+	_launchSeat() {
+
+		// 座椅与飞行员一起点火：初速竖直向上 = g·riseT（正好在 riseT 秒后到顶点）
+		const v0 = FLIGHT.gravity * FLIGHT.riseT;
+		const dir = new Vector3( 0, 1, 0 ).addScaledVector( this.ejUp, 0.25 ).addScaledVector( this.ejFwd, - 0.18 ).normalize();
+		const v = new Vector3().copy( this.velocity ).multiplyScalar( 0.45 ).addScaledVector( dir, v0 );
+		this.seatNode = this.seatMesh ? this._detach( this.seatMesh, v, _axisZ ) : null;
+		this.pilotNode = this.pilotMesh ? this._detach( this.pilotMesh, v, _axisZ ) : null;
+		this.seatFireT = 0;
+		if ( this.onEvent ) this.onEvent( 'seat' );
+
+	}
+
+	_updateEject( dt ) {
+
+		const F = FLIGHT;
+		this.ejT += dt;
+		const inCanopyPhase = this.ejT < F.canopyT;
+
+		// ---- 飞机：弹射后先保持平飞一小段（让人看清座舱盖），再失控俯冲
+		if ( ! this.planeCrashed ) {
+
+			_tmp.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
+			this.position.addScaledVector( _tmp, F.speed * 0.85 * dt );
+			if ( ! inCanopyPhase ) {
+
+				// 机头下沉：绕 +X 负向旋转才是低头（+X 正向会把机头抬起来）
+				this.diveV = ( this.diveV || 0 ) + F.gravity * 1.9 * dt;
+				this.position.y -= this.diveV * dt;
+				_q.setFromAxisAngle( _axisX, - 0.85 * dt );
+				this.orientation.multiply( _q ).normalize();
+
+			}
+
+			this.applyTransform();
+			this._emitExhaust( dt, false );
+
+			const clearance = this.position.y - this.groundHeight();
+			if ( clearance < F.crashClear + 2 ) {
+
+				this.position.y = this.groundHeight() + 2;
+				this.planeCrashed = true;
+				this.crashEjT = this.ejT;
+				this.crashPos.copy( this.position );
+				this.group.visible = false;
+				if ( this.onExplode ) this.onExplode( this.position, 1.35 );
+
+			}
+
+		}
+
+		// ---- 座舱盖：重力 + 自转
+		for ( const n of this.canopyNodes ) {
+
+			n.vel.y -= F.gravity * dt;
+			n.node.position.addScaledVector( n.vel, dt );
+			// 每帧转 dA（不要写成 spin*dt，否则角速度会随时间线性增长）
+			const dA = 3.2 * dt;
+			n.spin += dA;
+			n.node.quaternion.premultiply( _q.setFromAxisAngle( n.spinAxis, dA ) );
+			this._clampToGround( n.node, 0.4 );
+
+		}
+
+		// ---- 座椅 / 飞行员
+		if ( inCanopyPhase ) {
+
+			// 座舱盖飞出的同时，座椅还在机舱里（跟随机身），到点再点火
+			return;
+
+		}
+
+		if ( ! this.seatNode ) this._launchSeat();
+
+		// 座椅底部火箭：前 55% 上升段持续喷火（火焰朝下 = 沿 -up 方向喷）
+		this.seatFireT += dt;
+		if ( this.fx && this.seatNode && this.seatFireT < F.riseT * 0.55 ) {
+
+			this._nodeWorld( this.seatNode, _tmp );
+			// 只下移 0.55 m（座椅底面）。原来写 2.2 m：喷口离人太远，20 m 机位下
+			// 火焰整体沉到座椅下方 80 px 处，看着像"人和火分家了"。
+			_tmp.y -= 0.55;
+			_tmp2.copy( _worldUp );
+			this.fx.emitRocket( _tmp, _tmp2, dt, 2.2 );
+
+		}
+
+		if ( this.pilotNode && ! this.chuteOpen ) {
+
+			// 上升段：重力 + 空气阻力（水平速度衰减，避免跟着飞机一起飞出去）
+			for ( const n of [ this.seatNode, this.pilotNode ] ) {
+
+				if ( ! n ) continue;
+				n.vel.y -= F.gravity * dt;
+				const k = Math.exp( - 0.85 * dt );
+				n.vel.x *= k;
+				n.vel.z *= k;
+				n.node.position.addScaledVector( n.vel, dt );
+				// 座椅翻得凶一点，飞行员保持基本直立（否则开伞前已经转了十几圈）
+				const dA = ( n === this.pilotNode ? 0.8 : 3.0 ) * dt;
+				n.spin += dA;
+				n.node.quaternion.premultiply( _q.setFromAxisAngle( n.spinAxis, dA ) );
+
+			}
+
+			// 到顶点（垂直速度转负）→ 开伞
+			if ( this.pilotNode.vel.y <= 0 && this.ejT > F.canopyT + F.riseT * 0.82 ) {
+
+				this.chuteOpen = true;
+				this.phase = 'chute';
+				this.pilotNode.vel.set( this.pilotNode.vel.x * 0.25, - 2.4, this.pilotNode.vel.z * 0.25 );
+				this.pilotNode.spin = 0;
+				if ( this.fx ) this.fx.chute.setVisible( true );
+				if ( this.onEvent ) this.onEvent( 'chute' );
+
+			}
+
+		}
+
+		if ( this.chuteOpen && this.pilotNode ) {
+
+			// 伞的阻力：垂直速度趋于 -2.6 m/s，水平速度快速衰减
+			this.pilotNode.vel.y += ( - 2.6 - this.pilotNode.vel.y ) * Math.min( 1, 2.2 * dt );
+			this.pilotNode.vel.x *= Math.exp( - 1.6 * dt );
+			this.pilotNode.vel.z *= Math.exp( - 1.6 * dt );
+			this.pilotNode.node.position.addScaledVector( this.pilotNode.vel, dt );
+			this._clampToGround( this.pilotNode.node, 1.2 );
+			// 开伞后慢慢把机身姿态摆正（吊在伞下）
+			this.pilotNode.node.quaternion.slerp( new Quaternion(), Math.min( 1, 1.4 * dt ) );
+			const p = this._nodeWorld( this.pilotNode, _tmp3 );
+			if ( this.fx ) this.fx.chute.update( dt, p, this.ejT );
+
+			// 座椅自由落体
+			if ( this.seatNode ) {
+
+				this.seatNode.vel.y -= F.gravity * dt;
+				this.seatNode.node.position.addScaledVector( this.seatNode.vel, dt );
+				const dA = 2.4 * dt;
+				this.seatNode.spin += dA;
+				this.seatNode.node.quaternion.premultiply( _q.setFromAxisAngle( this.seatNode.spinAxis, dA ) );
+				this._clampToGround( this.seatNode.node, 0.5 );
+
+			}
+
+			this.ejRespawn += dt;
+			const nearGround = p.y - this._groundAt( p.x, p.z ) < 2.2;
+			if ( this.ejRespawn > F.chuteHold || ( nearGround && this.ejRespawn > 2.5 ) ) this.respawn();
+
+		}
+
+	}
+
+	_clampToGround( node, lift ) {
+
+		const g = this._groundAt( node.position.x, node.position.z );
+		if ( node.position.y < g + lift ) node.position.y = g + lift;
+
+	}
+
+	_groundAt( x, z ) {
+
+		const g = this.terrain ? this.terrain.heightAt( x, z ) : - 1e9;
+		return Math.max( g, 0 );
+
+	}
+
+	// ------------------------------------------------------------ 重生
+	respawn() {
+
+		// 把弹射件收回机身
+		for ( const n of this.ejectNodes ) {
+
+			n.node.remove( n.mesh );
+			n.mesh.position.copy( n.base );
+			n.mesh.quaternion.identity();
+			this.group.add( n.mesh );
+			this.scene.remove( n.node );
+
+		}
+
+		this.ejectNodes.length = 0;
+		this.canopyNodes = [];
+		this.seatNode = null;
+		this.pilotNode = null;
+		if ( this.fx ) this.fx.chute.setVisible( false );
+
+		this.alive = true;
+		this.phase = 'fly';
+		this.planeCrashed = false;
+		this.chuteOpen = false;
+		this.ejT = 0;
+		this.ejRespawn = 0;
+		this.crashT = 0;
+		this.diveV = 0;
+		this.group.visible = true;
+		this.orientation.identity();
+		this.position.set( 60, FLIGHT.startAlt, 1500 );
+		this.rates.roll = this.rates.pitch = this.rates.yaw = 0;
+		this.surfaces.elevator = this.surfaces.aileron = this.surfaces.rudder = 0;
+		this._camInit = false;
+		this._specInit = false;
+		for ( const h of this.hinges ) h.mesh.rotation.set( 0, 0, 0 );
+
+	}
+
+	// ------------------------------------------------------------ 相机
+	updateCamera( camera, dt ) {
+
+		if ( this.phase !== 'fly' ) {
+
+			this._ejectCamera( camera, dt );
+			return;
+
+		}
+
+		const F = FLIGHT;
+		// 机体系的"后上方"偏移
+		_tmp.set( 0, F.camUp, F.camBack ).applyQuaternion( this.orientation );
+		// 稳态滞后补偿：指数平滑在匀速飞行下会长期偏在目标后方 v/k
+		// （118 m/s ÷ 5/s ≈ 24 m），实测相机到机身 50 m 而不是设定的 26 m ——
+		// 飞机只画出一半大。把目标点沿速度方向预推 v/k，滞后被抵消。
+		const want = _tmp.add( this.position ).addScaledVector( this.velocity, 1 / F.camLag );
+
+		if ( ! this._camInit ) {
+
+			this._camPos.copy( want );
+			this._camInit = true;
+
+		} else {
+
+			const k = 1 - Math.exp( - F.camLag * dt );
+			this._camPos.lerp( want, k );
+
+		}
+
+		// 相机"上"：世界上下与机体上下混合，滚转不至于把地平线转飞
+		_up.set( 0, 1, 0 );
+		_right.set( 0, 1, 0 ).applyQuaternion( this.orientation );
+		_up.lerp( _right, F.camRoll ).normalize();
+		this._camUp.lerp( _up, 1 - Math.exp( - 6 * dt ) ).normalize();
+
+		camera.position.copy( this._camPos );
+		camera.up.copy( this._camUp );
+		_tmp.set( 0, 0, - F.camLook ).applyQuaternion( this.orientation ).add( this.position );
+		camera.lookAt( _tmp );
+
+	}
+
+	// 弹射/开伞期的旁观相机：先怼近座舱盖，再退开框住"飞行员 + 飞机"
+	_ejectCamera( camera, dt ) {
+
+		const inCanopy = this.ejT < FLIGHT.canopyT;
+		const pilot = this.pilotNode ? this._nodeWorld( this.pilotNode, new Vector3() ) : null;
+		const canopy = this.canopyNodes.length ? this._nodeWorld( this.canopyNodes[ 0 ], new Vector3() ) : null;
+
+		const sinceBoom = this.planeCrashed ? Math.max( 0, this.ejT - this.crashEjT ) : 1e9;
+		// 开伞就把镜头交还给飞行员：座椅顶点开伞（≈ejT 4.3）时爆炸窗口还没走完
+		// （3 s），继续盯着海面的话"降落伞展开"这句提示会在水面镜头里出现。
+		const boomView = sinceBoom < 3.0 && ! this.chuteOpen;
+
+		const flat = _fwd.set( this.ejFwd.x, 0, this.ejFwd.z );
+		if ( flat.lengthSq() < 1e-6 ) flat.set( 0, 0, - 1 );
+		flat.normalize();
+		const side = _right.set( - flat.z, 0, flat.x );
+
+		let target = _tmp2;
+		const dir = new Vector3();
+		let dist;
+
+		if ( inCanopy ) {
+
+			// 座舱盖段：贴着座舱（飞机 + 正在脱离的座舱盖的中点）
+			target.copy( this.position );
+			if ( canopy ) target.add( canopy ).multiplyScalar( 0.5 );
+			dir.addScaledVector( flat, - 0.6 ).addScaledVector( side, 0.72 );
+			dir.y = 0.42;
+			dist = 21;
+
+		} else if ( boomView && pilot ) {
+
+			// 爆炸窗口（坠地后 3 s）：直接看火球。飞行员这时在 200 m 高空，和火球同框需要
+			// 把镜头拉到 300 m 外，两边都只剩几个像素 —— 不如各给一个镜头。
+			// 机位再抬高到 0.34、拉远到 120 m：74 m / 0.30 时地平线被挤出画面，
+			// 整幅只剩水面 + 一团火，看不出是"坠进海里"。
+			target.copy( this.crashPos );
+			dir.addScaledVector( flat, - 0.5 ).addScaledVector( side, 0.66 );
+			dir.y = 0.34;
+			dist = 120;
+
+		} else if ( this.chuteOpen && pilot ) {
+
+			// 伞盖半径 5 m，19 m 外加一点俯视正好占满画面
+			target.copy( pilot );
+			dir.addScaledVector( flat, - 0.62 ).addScaledVector( side, 0.6 );
+			dir.y = 0.62;
+			dist = 19;
+
+		} else if ( this.ejT < FLIGHT.canopyT + 0.8 ) {
+
+			// 座椅刚点火出舱（人还贴着机身）：侧方 34 m 拍"飞机 + 座椅喷着火往上射"
+			target.copy( this.position );
+			dir.addScaledVector( flat, - 0.3 ).addScaledVector( side, 0.92 );
+			dir.y = 0.3;
+			dist = 34;
+
+		} else if ( pilot ) {
+
+			// 座椅上升段：贴近人（16 m）。这时人已经离机身 30 m 以上，画面里是座椅 + 火箭焰，
+			// 飞机在下方远处俯冲 —— 再拉远就什么都看不清了。
+			// 机位俯角压到 0.14：火焰在人身下 0.55 m 起、往下铺 2 m 多，机位抬得高
+			// 火焰就会挤到画面下边界（早前 dir.y=0.22 / dist=20 时实测焰尾已贴边）。
+			target.copy( pilot );
+			dir.addScaledVector( flat, - 0.4 ).addScaledVector( side, 0.9 );
+			dir.y = 0.14;
+			dist = 16;
+
+		} else {
+
+			target.copy( this.position );
+			dir.addScaledVector( flat, - 0.9 );
+			dir.y = 0.3;
+			dist = 26;
+
+		}
+
+		dir.normalize();
+
+		if ( ! this._specInit ) {
+
+			this._specLook.copy( target );
+			this._specPos.copy( target ).addScaledVector( dir, dist );
+			this._specInit = true;
+
+		} else {
+
+			// 分镜大跳（爆炸窗口 → 开伞，注视点相距 200 m 以上）直接切镜头：
+			// 靠 lerp 追过去会有半秒多的"飞越"，这半秒画面里只有一个几十米外的小黑点。
+			const cut = this._specLook.distanceTo( target ) > 60;
+			if ( cut ) {
+				this._specLook.copy( target );
+				this._specPos.copy( target ).addScaledVector( dir, dist );
+			}
+
+			// 跟随速率要够高：目标以 50–100 m/s 移动，速率低了稳态滞后就是 v·dt/k，
+			// 5/s 时滞后十几米，镜头实际距离会比设定的 dist 大一倍以上。
+			if ( ! cut ) this._specLook.lerp( target, Math.min( 1, ( inCanopy ? 12 : 18 ) * dt ) );
+			const want = _tmp.copy( this._specLook ).addScaledVector( dir, dist );
+			if ( ! cut ) this._specPos.lerp( want, Math.min( 1, ( inCanopy ? 10 : 14 ) * dt ) );
+
+		}
+
+		camera.position.copy( this._specPos );
+		camera.up.copy( _worldUp );
+		camera.lookAt( this._specLook );
+
+	}
+
+}
