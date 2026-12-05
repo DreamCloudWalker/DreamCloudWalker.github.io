@@ -144,11 +144,13 @@ export class TracerRenderer {
 // ---------------------------------------------------------------- 武器总成
 export class Weapons {
 
-	constructor( { scene, fx, flight } ) {
+	constructor( { scene, fx, flight, sound = null } ) {
 
 		this.scene = scene;
 		this.fx = fx;
 		this.flight = flight || null;
+		this.sound = sound;      // 可选：没有音效层时全部是空操作
+		this.camera = null;      // update() 里记下，给距离衰减用
 		this.ground = null;      // AirApp 在 GroundForces 建好后挂上
 		this.onEvent = null;     // ( kind, text )
 
@@ -207,6 +209,7 @@ export class Weapons {
 	update( dt, input, camera ) {
 
 		if ( this.flight ) this._updateGuns( dt, input );
+		this.camera = camera || this.camera;
 
 		// 弹匣冷却
 		for ( const w of [ this.cannon, this.missile ] ) {
@@ -296,6 +299,7 @@ export class Weapons {
 		} );
 
 		if ( this.fx ) this.fx.muzzleFlash( _a, dir, 0.9, [ 3.2, 2.2, 0.9 ] );
+		if ( this.sound ) this.sound.cannon( 0 );
 
 	}
 
@@ -319,6 +323,7 @@ export class Weapons {
 		this.missiles.push( m );
 
 		if ( this.fx ) this.fx.muzzleFlash( p, dir, 1.6, [ 3.0, 1.7, 0.55 ] );
+		if ( this.sound ) this.sound.missileLaunch();
 		if ( this.onEvent ) this.onEvent( 'launch', '导弹发射' );
 
 	}
@@ -365,7 +370,12 @@ export class Weapons {
 				if ( v ) {
 
 					this.ground.damage( v, b.dmg, b.p, 'cannon' );
-					if ( this.fx ) this.fx.impact( b.p, 'metal' );
+					if ( this.fx ) {
+
+						this.fx.impact( b.p, 'metal' );
+						this.fx.blast( b.p, 0.45 );   // 打在装甲上也要有炸点
+
+					}
 					dead = true;
 
 				}
@@ -377,7 +387,12 @@ export class Weapons {
 				if ( this.flight.phase === 'fly' && this.flight.alive && segmentSphere( _prev, b.p, this.flight.position, 6.2 ) ) {
 
 					this.flight.hit( b.dmg, b.p );
-					if ( this.fx ) this.fx.impact( b.p, 'metal' );
+					if ( this.fx ) {
+
+						this.fx.impact( b.p, 'metal' );
+						this.fx.blast( b.p, 0.35 );   // 命中机体：一小团曳光爆点
+
+					}
 					dead = true;
 
 				}
@@ -389,7 +404,12 @@ export class Weapons {
 				const gh = this.ground ? this.ground.groundHeight( b.p.x, b.p.z ) : 0;
 				if ( b.p.y <= gh ) {
 
-					if ( this.fx ) this.fx.impact( b.p, gh <= 0.02 ? 'water' : 'ground' );
+					if ( this.fx ) {
+
+						this.fx.impact( b.p, gh <= 0.02 ? 'water' : 'ground' );
+						this.fx.blast( b.p, 0.5 );   // 打在土石/水面上要看得见炸点，不能只有尘土
+
+					}
 					dead = true;
 
 				}
@@ -423,6 +443,7 @@ export class Weapons {
 			p: from.clone(), v: new Vector3().copy( dir ).multiplyScalar( speed ), life: 2.6, dmg,
 			owner: 'aa', len, width: 0.45, rgb,
 		} );
+		if ( this.sound ) this.sound.aaShot( this.camera ? this.camera.position.distanceTo( from ) : 0 );
 
 	}
 

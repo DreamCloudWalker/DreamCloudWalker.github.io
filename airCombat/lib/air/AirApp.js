@@ -57,6 +57,7 @@ import { Flight, FLIGHT } from './Flight.js';
 import { FX } from './FX.js';
 import { Weapons } from './Weapons.js';
 import { GroundForces } from './GroundForces.js';
+import { Sound } from './Sound.js';
 
 const _up = new Vector3( 0, 1, 0 );
 
@@ -82,10 +83,12 @@ export class AirApp {
 		this.settings = {
 			timeOfDay: 15.6,   // 下午，太阳偏西，海面反光足
 			sunAzimuth: 0,
-			timeSpeed: 0,
+			timeSpeed: 0,      // 连续推进速度（小时/秒），默认关；T 键走的是快进补间
 			exposure: 0.9,
 			renderScale: 1,
 		};
+		// 昼夜切换的补间（见 toggleDayNight）
+		this._tod = null;
 		this.qs = new URLSearchParams( location.search );
 		// ?scale=0.8（固定内部渲染分辨率）或 ?fixed 可关掉自适应分辨率
 		this._autoScale = ! this.qs.has( 'scale' ) && ! this.qs.has( 'fixed' );
@@ -254,7 +257,10 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 
 		// ---------------------------------------------------------------- 特效
 		await progress( 0.34, '准备尾焰与爆炸…' );
-		this.fx = new FX( { scene } );
+		// 音效：Attach 只挂"第一次手势"的监听，真正建 AudioContext 要等用户按键/点击
+		this.sound = new Sound();
+		this.sound.attach();
+		this.fx = new FX( { scene, sound: this.sound } );
 		await this.fx.init();
 
 		// ---------------------------------------------------------------- 飞机
@@ -282,7 +288,7 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 
 		// ---------------------------------------------------------------- 武器
 		await progress( 0.39, '挂载机炮与导弹…' );
-		this.weapons = new Weapons( { scene, fx: this.fx, flight: this.flight } );
+		this.weapons = new Weapons( { scene, fx: this.fx, flight: this.flight, sound: this.sound } );
 		this.weapons.onEvent = ( kind, text ) => this.showTip( text );
 
 		// ---------------------------------------------------------------- 地面防空
@@ -409,6 +415,42 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 
 	}
 
+	// ---------------------------------------------------------------- 昼夜
+	// T 的旧实现是把 timeSpeed 拨到 0.08（4.8 分钟走完一天）——按一下十几秒内
+	// 太阳只挪几度，肉眼判定为"没反应"，再按一下又正好拨回 0，观感就是"按键时灵时不灵"。
+	// 现在改成 2.4 秒的快进补间：按下立刻能看到日落/日出，再按回来也是同样的速度。
+	_updateTimeOfDay( dt ) {
+
+		const s = this.settings;
+		const tw = this._tod;
+		if ( ! tw ) {
+
+			if ( s.timeSpeed !== 0 ) s.timeOfDay = ( s.timeOfDay + dt * s.timeSpeed + 24 ) % 24;
+			return;
+
+		}
+
+		tw.t = Math.min( tw.dur, tw.t + dt );
+		const k = tw.t / tw.dur;
+		const e = k < 0.5 ? 2 * k * k : 1 - Math.pow( - 2 * k + 2, 2 ) / 2;   // easeInOutQuad
+		s.timeOfDay = ( tw.from + tw.delta * e + 24 ) % 24;
+		if ( tw.t >= tw.dur ) this._tod = null;
+
+	}
+
+	toggleDayNight() {
+
+		const s = this.settings;
+		const sunUp = sunDirectionFromTime( s.timeOfDay ).y > - 0.06;
+		// 白天 → 21:30（星星与月光都出来）；夜里 → 正午（阴影最短，看得清地面部队）
+		const target = sunUp ? 21.5 : 12.0;
+		let delta = ( target - s.timeOfDay + 24 ) % 24;
+		if ( delta > 12 ) delta -= 24;   // 沿时间更短的一侧快进
+		this._tod = { from: s.timeOfDay, delta, t: 0, dur: 2.4 };
+		if ( this.showTip ) this.showTip( sunUp ? '入夜' : '破晓' );
+
+	}
+
 	// ---------------------------------------------------------------- 太阳 / 天空
 	updateSun() {
 
@@ -465,7 +507,7 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		const s = this.settings;
 		G.dt.value = dt;
 		G.time.value += dt;
-		if ( s.timeSpeed !== 0 ) s.timeOfDay = ( s.timeOfDay + dt * s.timeSpeed + 24 ) % 24;
+		this._updateTimeOfDay( dt );
 
 		this.readControls();
 		this.flight.frame( dt, this.flight.input );
@@ -568,8 +610,11 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		if ( i.down( 'KeyD' ) || i.down( 'ArrowRight' ) ) roll -= 1;
 		if ( i.down( 'KeyW' ) || i.down( 'ArrowUp' ) ) pitch -= 1;
 		if ( i.down( 'KeyS' ) || i.down( 'ArrowDown' ) ) pitch += 1;
-		if ( i.down( 'KeyQ' ) ) yaw -= 1;
-		if ( i.down( 'KeyE' ) ) yaw += 1;
+		// 偏航：Q = 左舵（机头往左偏），E = 右舵。
+		// 绕机体 +Y 正向旋转就是把机头往 -X 掰（forward 由 (0,0,-1) 变成 (-sinθ,0,-cosθ)），
+		// 也就是"向左"。所以 Q 取 +1、E 取 -1 —— 写反了观感就是左舵右转。
+		if ( i.down( 'KeyQ' ) ) yaw += 1;
+		if ( i.down( 'KeyE' ) ) yaw -= 1;
 		f.input.roll = roll;
 		f.input.pitch = pitch;
 		f.input.yaw = yaw;
@@ -582,7 +627,7 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		this._rightPrev = i.rightDown;
 		f.input.missile = !! ( mslKey || mslMouse );
 
-		if ( i.hit && i.hit( 'KeyT' ) ) this.settings.timeSpeed = this.settings.timeSpeed ? 0 : 0.08;
+		if ( i.hit && i.hit( 'KeyT' ) ) this.toggleDayNight();
 		if ( i.hit && i.hit( 'KeyR' ) ) f.respawn();
 		if ( i.hit && i.hit( 'KeyF' ) ) f.eject();
 

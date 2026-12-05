@@ -37,13 +37,14 @@ export const FLIGHT = {
 	leashYaw: 1.0,        // 回岛的最大额外偏航角速度（rad/s）
 	leashRamp: 300.0,     // 超出 leash 多少米后回岛转向达到最大值
 	// ---- 弹射逃生 ----
-	// ejectPredict 原本是 4.5 s：只要俯冲角稍大就自动弹射。加了机炮/导弹之后玩家需要
-	// 俯冲扫射地面目标，4.5 s 会在"还有一个俯冲改出"的时候把人弹出去 —— 压到 2.6 s，
-	// 并且只在低空（< 160 m）才触发，既保住"救不了就弹射"的原意，又留出攻击航路。
-	ejectPredict: 2.6,    // 预测 N 秒内撞地 → 自动弹射
-	ejectPredictAlt: 160, // 只有离地低于这个高度才自动弹射
-	ejectMinClear: 22.0,  // 离地高度低于此值来不及弹（直接坠毁）
-	canopyT: 1.1,         // 座舱盖弹飞段时长（秒）
+	// 自动弹射只在"马上就要撞上"时触发（用户要求）：旧参数是"2.6 s 内会撞 + 离地 < 160 m"，
+	// 相当于还剩一百多米就把人弹出去了，俯冲扫射时非常突兀。
+	// 现在只看两件事：剩余高度撑不到 ejectPredict 秒，或沿速度前瞻 ejectProbe 秒的位置
+	// 已经贴到地面（俯冲扫射山脊时先撞的是侧面，光看下降率会漏判）。
+	ejectPredict: 0.80,   // 预测 N 秒内撞地 → 自动弹射
+	ejectProbe: 0.5,      // 沿速度前瞻多少秒做地形采样
+	ejectMinClear: 4.5,   // 比这还低就来不及弹（直接坠毁）
+	canopyT: 0.6,         // 座舱盖弹飞段时长（秒）—— 缩短了，给"最后一刻弹射"留余量
 	riseT: 3.2,           // 座椅升到顶点的时长（秒）→ 初速 = g·riseT
 	chuteHold: 7.0,       // 开伞后停留多久重生（秒）
 	gravity: 9.8,
@@ -60,6 +61,7 @@ const _axisY = new Vector3( 0, 1, 0 );
 const _axisZ = new Vector3( 0, 0, 1 );
 const _worldUp = new Vector3( 0, 1, 0 );
 const _tmp3 = new Vector3();
+const _probe = new Vector3();
 
 export class Flight {
 
@@ -269,11 +271,19 @@ export class Flight {
 
 		}
 
-		const descent = - _fwd.y * this.speed;   // >0 正在下降
-		if ( descent > 1.0 && clearance > F.ejectMinClear && clearance < F.ejectPredictAlt && clearance / descent <= F.ejectPredict ) {
+		if ( clearance > F.ejectMinClear ) {
 
-			this.eject();
-			return;
+			const descent = - _fwd.y * this.speed;   // >0 正在下降
+			const tImpact = descent > 1 ? clearance / descent : Infinity;
+			// 前瞻采样：高速掠地时"正下方还有高度"不代表不会撞上前方的山脊
+			_probe.copy( this.velocity ).multiplyScalar( F.ejectProbe ).add( this.position );
+			const probeClear = _probe.y - this.groundAt( _probe.x, _probe.z );
+			if ( tImpact <= F.ejectPredict || probeClear < F.crashClear + 2 ) {
+
+				this.eject();
+				return;
+
+			}
 
 		}
 
@@ -295,11 +305,16 @@ export class Flight {
 
 	}
 
+	groundAt( x, z ) {
+
+		const g = this.terrain ? this.terrain.heightAt( x, z ) : - 1e9;
+		return Math.max( g, 0 );   // 海平面 0
+
+	}
+
 	groundHeight() {
 
-		const p = this.position;
-		const g = this.terrain ? this.terrain.heightAt( p.x, p.z ) : - 1e9;
-		return Math.max( g, 0 );   // 海平面 0
+		return this.groundAt( this.position.x, this.position.z );
 
 	}
 
