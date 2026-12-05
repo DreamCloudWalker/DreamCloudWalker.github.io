@@ -356,6 +356,7 @@ var mUIGaussianSplat = null;
 var mUISkeletal = null;
 var mUIHybrid = null;
 var mUICodec = null;
+var mUIH264 = null;
 var mUILensFlare = null;
 // language
 var language_pack = {
@@ -3170,7 +3171,10 @@ function switchDemo(demoId) {
     document.getElementById("id_hybrid_blog").style.display = 'none';
     document.getElementById("id_codec_demo").style.display = 'none';
     document.getElementById("id_codec_blog").style.display = 'none';
+    document.getElementById("id_h264_demo").style.display = 'none';
+    document.getElementById("id_h264_blog").style.display = 'none';
     if (App.JpegCodec) App.JpegCodec.onLeave();
+    if (App.H264Codec) App.H264Codec.onLeave();
 
     // 统一复位模型/视图/投影矩阵到默认状态，保证每次进入任意 demo 都从「首次进入」的
     // 初始位姿开始。之前 CobraManeuvre 等 demo 会遗留相机位姿与 mCobra*Offset 偏移，
@@ -3502,6 +3506,26 @@ function switchDemo(demoId) {
             }
             if (mUICodec) mUICodec.style.display = 'block';
             if (App.JpegCodec) App.JpegCodec.onEnter();
+            break;
+        case 'H264Codec':
+            // H.264 编解码：同样以左窗口战机画面为输入，由 H264Module 抓取像素后编码为
+            // 真实 Annex-B .264。天空继续使用程序化动态大气，不启用天空盒。
+            resumeMVPMatrix(true);
+            mNeedDrawFighter = true;
+            mNeedDrawAtmosphere = true;
+            document.getElementById("id_h264_demo").style.display = 'flex';
+            if (null == mUIH264) {
+                mUIH264 = document.getElementById("id_h264_blog");
+                var mrH264 = new XMLHttpRequest();
+                mrH264.open('get', './blog/h264Codec.md', false);
+                mrH264.send();
+                if (mrH264.status === 200 && mrH264.responseText) {
+                    mUIH264.innerHTML = renderMarkdown(mrH264.responseText);
+                    postProcessBlog(mUIH264);
+                }
+            }
+            if (mUIH264) mUIH264.style.display = 'block';
+            if (App.H264Codec) App.H264Codec.onEnter();
             break;
         case 'Shader':
             resumeMVPMatrix(false);

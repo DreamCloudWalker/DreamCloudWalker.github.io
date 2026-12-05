@@ -311,6 +311,11 @@
                 flex-direction: column;
                 gap: 12px;
             }
+            div#id_h264_demo {
+                display: none;
+                flex-direction: column;
+                gap: 12px;
+            }
             .codec-toolbar {
                 display: flex;
                 flex-wrap: wrap;
@@ -691,7 +696,8 @@
         <script src="scene/AirCombatModule.js"></script>
         <script src="scene/JpegCodec.js?v=codec1"></script>
         <script src="scene/CodecModule.js?v=codec5"></script>
-        <script src="learnOpenGLES.js?v=nr10"></script>
+        <script src="scene/H264Module.js?v=h2641"></script>
+        <script src="learnOpenGLES.js?v=nr11"></script>
     </head>
 
     <body onload="onSurfaceCreated('glcanvas');"
@@ -791,6 +797,7 @@
                         <li data-lang="codec">编解码</li>
                             <ul>
                                 <li><a href="#TOC4.7" onclick="switchDemo('JpegCodec')" data-lang="jpeg_codec">JPEG 编解码</a></li>
+                                <li><a href="#TOC4.8" onclick="switchDemo('H264Codec')" data-lang="h264_codec">H.264 编解码</a></li>
                             </ul>
                         </li>
                         <li data-lang="works">作品</li>
@@ -2040,6 +2047,48 @@ void main() {
             </div>
         </div>
         <div id="id_codec_blog"></div>
+        <div id="id_h264_demo">
+            <div class="codec-toolbar">
+                <button type="button" id="id_h264_capture" class="codec-btn primary"
+                        onclick="App.H264Codec.captureAndEncode(true)" data-lang="h264_capture">抓取左窗口 → 编码并保存 H.264</button>
+                <button type="button" id="id_h264_reencode" class="codec-btn"
+                        onclick="App.H264Codec.reencode()" data-lang="h264_reencode">按当前参数重新编码</button>
+                <label class="codec-field">
+                    <span data-lang="h264_qp">QP</span>
+                    <input type="range" id="id_h264_qp" min="10" max="45" step="1" value="26"/>
+                    <span id="id_h264_qp_v">26</span>
+                </label>
+                <span id="id_h264_status" class="codec-status" data-lang="h264_wait">等待抓取…</span>
+            </div>
+            <div class="codec-flow" id="id_h264_flow"></div>
+            <div class="codec-main">
+                <div class="codec-preview-col">
+                    <div class="codec-card">
+                        <div class="codec-card-title"><span data-lang="h264_origin">左窗口原图</span> <span class="codec-sub">720 × 720</span></div>
+                        <div class="codec-canvas-wrap">
+                            <canvas id="id_h264_src_canvas" width="300" height="300" title="点击选择 16×16 宏块"></canvas>
+                        </div>
+                        <div class="codec-card-hint" data-lang="h264_click_hint">移动鼠标预览、点击图像选择要剖析的 16×16 宏块</div>
+                        <div class="codec-zoom-row">
+                            <canvas id="id_h264_zoom_canvas" width="128" height="128"></canvas>
+                            <div class="codec-zoom-cap">
+                                <span data-lang="h264_selection">当前宏块</span>
+                                <b id="id_h264_sel_hint">—</b>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="codec-card">
+                        <div class="codec-card-title"><span data-lang="h264_rebuilt">解码重建</span> <span class="codec-sub" data-lang="h264_after_decode">H.264 解码后</span></div>
+                        <div class="codec-canvas-wrap">
+                            <canvas id="id_h264_dec_canvas" width="300" height="300"></canvas>
+                        </div>
+                        <div class="codec-card-hint" id="id_h264_metric">—</div>
+                    </div>
+                </div>
+                <div class="codec-detail" id="id_h264_detail"></div>
+            </div>
+        </div>
+        <div id="id_h264_blog"></div>
         <div id="id_yuv_video">
             <div>
                 <button style="display:block; width: 200px; height: 30px" onclick="updateYUVVideoShader()" data-lang="compile_and_run">编译并运行</button>
