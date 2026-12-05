@@ -466,9 +466,9 @@ export class FX {
 		// 座椅底下就什么都冒不出来（实测就是这样）。
 		this.rocket = new GlowPool( { scene, count: 320, blending: 'additive', label: 'rocket' } );
 		// 火星 / 火球碎屑
-		this.sparks = new GlowPool( { scene, count: 200, blending: 'additive', label: 'spark' } );
+		this.sparks = new GlowPool( { scene, count: 320, blending: 'additive', label: 'spark' } );
 		// 黑烟：普通混合 + 由远到近排序
-		this.smoke = new GlowPool( { scene, count: 260, blending: 'normal', label: 'smoke', sort: true } );
+		this.smoke = new GlowPool( { scene, count: 520, blending: 'normal', label: 'smoke', sort: true } );
 		this.fireball = new Fireball( { scene } );
 		this.chute = new Parachute( { scene } );
 
@@ -622,6 +622,198 @@ export class FX {
 					c0: [ 0.055, 0.05, 0.048 ], c1: [ 0.16, 0.155, 0.15 ],
 					a0: 0.3, fade: 1.9, soft: 0.0,
 					drag: 0.5, grav: - 1.4,
+				},
+			);
+
+		}
+
+	}
+
+	// -------------------------------------------------- 枪口焰 / 弹着 / 导弹尾焰
+	// 机炮与高机的枪口焰：沿弹道方向喷一小簇火星 + 一颗瞬间的亮斑。
+	// 别用爆炸那套序列帧 —— 30 发/秒会把 40 帧图集当成频闪灯。
+	muzzleFlash( pos, dir, scale = 1, rgb = [ 3.0, 2.0, 0.8 ] ) {
+
+		const n = Math.round( 5 * scale ) + 2;
+		for ( let i = 0; i < n; i ++ ) {
+
+			const sp = ( 18 + Math.random() * 34 ) * scale;
+			this.sparks.emit(
+				[ pos.x, pos.y, pos.z ],
+				[
+					dir.x * sp + ( Math.random() - 0.5 ) * 9,
+					dir.y * sp + ( Math.random() - 0.5 ) * 9,
+					dir.z * sp + ( Math.random() - 0.5 ) * 9,
+				],
+				{
+					life: 0.045 + Math.random() * 0.05,
+					s0: 0.35 * scale, s1: 1.5 * scale,
+					c0: [ rgb[ 0 ], rgb[ 1 ], rgb[ 2 ] ],
+					c1: [ rgb[ 0 ] * 0.35, rgb[ 1 ] * 0.16, rgb[ 2 ] * 0.05 ],
+					a0: 0.9, fade: 1.4, soft: 0.05, drag: 5.0,
+				},
+			);
+
+		}
+
+		// 枪口亮斑（一颗，极短）
+		this.sparks.emit( [ pos.x, pos.y, pos.z ], [ dir.x * 6, dir.y * 6, dir.z * 6 ], {
+			life: 0.04, s0: 1.2 * scale, s1: 3.0 * scale,
+			c0: [ rgb[ 0 ] * 1.1, rgb[ 1 ], rgb[ 2 ] ], c1: [ 0.6, 0.1, 0.02 ],
+			a0: 1.0, fade: 2.0, soft: 0.0,
+		} );
+
+	}
+
+	// 弹着：金属火星 / 地面尘土 / 水面水柱
+	impact( pos, kind = 'metal' ) {
+
+		if ( kind === 'water' ) {
+
+			// 水柱：白亮的细小颗粒向上（没有折射粒子，靠白色 + 快速上抛近似）
+			for ( let i = 0; i < 5; i ++ ) {
+
+				this.sparks.emit(
+					[ pos.x, pos.y + 0.3, pos.z ],
+					[ ( Math.random() - 0.5 ) * 5, 9 + Math.random() * 12, ( Math.random() - 0.5 ) * 5 ],
+					{
+						life: 0.35 + Math.random() * 0.3, s0: 0.6, s1: 1.8,
+						c0: [ 1.5, 1.7, 1.9 ], c1: [ 0.5, 0.6, 0.7 ],
+						a0: 0.85, fade: 1.2, soft: 0.2, grav: 16, drag: 1.2,
+					},
+				);
+
+			}
+
+			return;
+
+		}
+
+		if ( kind === 'ground' ) {
+
+			for ( let i = 0; i < 4; i ++ ) {
+
+				this.smoke.emit(
+					[ pos.x, pos.y + 0.4, pos.z ],
+					[ ( Math.random() - 0.5 ) * 4, 3 + Math.random() * 5, ( Math.random() - 0.5 ) * 4 ],
+					{
+						life: 1.2 + Math.random() * 1.0, s0: 1.6, s1: 6,
+						c0: [ 0.20, 0.17, 0.13 ], c1: [ 0.30, 0.27, 0.22 ],
+						a0: 0.28, fade: 1.5, soft: 0.0, drag: 0.9, grav: - 0.6,
+					},
+				);
+
+			}
+
+			return;
+
+		}
+
+		// metal：短促的火星 + 一点点烟
+		for ( let i = 0; i < 7; i ++ ) {
+
+			this.sparks.emit( [ pos.x, pos.y, pos.z ], [
+				( Math.random() - 0.5 ) * 34, Math.random() * 26, ( Math.random() - 0.5 ) * 34,
+			], {
+				life: 0.14 + Math.random() * 0.2, s0: 0.5, s1: 0.12,
+				c0: [ 3.2, 2.0, 0.7 ], c1: [ 0.9, 0.2, 0.03 ],
+				a0: 1.0, fade: 1.3, soft: 0.08, grav: 22, drag: 1.4,
+			} );
+
+		}
+
+		this.smoke.emit( [ pos.x, pos.y, pos.z ], [ 0, 2, 0 ], {
+			life: 0.6, s0: 0.8, s1: 2.6,
+			c0: [ 0.10, 0.09, 0.085 ], c1: [ 0.16, 0.15, 0.14 ],
+			a0: 0.25, fade: 1.6, soft: 0.0, drag: 1.5,
+		} );
+
+	}
+
+	// 导弹尾焰：每帧从尾喷口喷 1~4 颗（寿命极短，连起来就是一道火舌）
+	rocketExhaust( pos, dir, dt ) {
+
+		const n = Math.min( 4, Math.max( 1, Math.round( 90 * dt ) ) );
+		for ( let i = 0; i < n; i ++ ) {
+
+			this.rocket.emit(
+				[ pos.x + ( Math.random() - 0.5 ) * 0.3, pos.y + ( Math.random() - 0.5 ) * 0.3, pos.z + ( Math.random() - 0.5 ) * 0.3 ],
+				[ - dir.x * 26 + ( Math.random() - 0.5 ) * 3, - dir.y * 26 + ( Math.random() - 0.5 ) * 3, - dir.z * 26 + ( Math.random() - 0.5 ) * 3 ],
+				{
+					life: 0.07 + Math.random() * 0.05, s0: 0.4, s1: 1.1,
+					c0: [ 3.0, 1.9, 0.8 ], c1: [ 1.8, 0.35, 0.05 ],
+					a0: 1.0, fade: 1.2, soft: 0.0, drag: 3.0,
+				},
+			);
+
+		}
+
+	}
+
+	missileSmoke( pos, vel ) {
+
+		this.smoke.emit(
+			[ pos.x, pos.y, pos.z ],
+			[ - vel.x * 0.03, 0.6 + Math.random(), - vel.z * 0.03 ],
+			{
+				life: 1.1 + Math.random() * 0.9, s0: 0.9, s1: 4.5,
+				c0: [ 0.34, 0.33, 0.32 ], c1: [ 0.52, 0.51, 0.5 ],
+				a0: 0.3, fade: 1.3, soft: 0.0, drag: 1.0, grav: - 0.5,
+			},
+		);
+
+	}
+
+	// 被击毁的战车：残骸冒黑烟 + 偶尔的火苗（每帧调用，内部按概率限流）
+	//
+	// 第一版太含蓄了（a0=0.34 / fade=1.6 / 11 团每秒），实测从 30 m 外看只剩一缕淡雾，
+	// 完全读不出"这辆车已经废了"。现在把烟做浓做黑（a0=0.5，颜色压到 0.02 级）、
+	// 发射率翻倍、终态尺寸拉到 13 m —— 200 m 高空俯视时也能一眼看到火点在哪。
+	wreckSmoke( pos, dt ) {
+
+		if ( Math.random() < 18 * dt ) {
+
+			this.smoke.emit(
+				[ pos.x + ( Math.random() - 0.5 ) * 2.0, pos.y, pos.z + ( Math.random() - 0.5 ) * 2.0 ],
+				[ ( Math.random() - 0.5 ) * 1.3, 3.0 + Math.random() * 2.8, ( Math.random() - 0.5 ) * 1.3 ],
+				{
+					life: 3.2 + Math.random() * 2.2, s0: 2.4, s1: 13.0,
+					c0: [ 0.020, 0.019, 0.018 ], c1: [ 0.10, 0.095, 0.090 ],
+					a0: 0.50, fade: 1.15, soft: 0.0, drag: 0.45, grav: - 1.0,
+				},
+			);
+
+		}
+
+		if ( Math.random() < 14 * dt ) {
+
+			this.exhaust.emit(
+				[ pos.x + ( Math.random() - 0.5 ) * 1.4, pos.y - 0.3, pos.z + ( Math.random() - 0.5 ) * 1.4 ],
+				[ ( Math.random() - 0.5 ) * 1.6, 2.6 + Math.random() * 2.4, ( Math.random() - 0.5 ) * 1.6 ],
+				{
+					life: 0.45 + Math.random() * 0.55, s0: 1.3, s1: 3.2,
+					c0: [ 2.8, 1.05, 0.24 ], c1: [ 1.0, 0.18, 0.03 ],
+					a0: 0.55, fade: 1.4, soft: 0.05, drag: 1.2,
+				},
+			);
+
+		}
+
+	}
+
+	// 飞机受伤拖烟（severity 0..1）
+	damageTrail( pos, severity, dt ) {
+
+		if ( severity <= 0 ) return;
+		if ( Math.random() < ( 24 + 40 * severity ) * dt ) {
+
+			this.smoke.emit(
+				[ pos.x + ( Math.random() - 0.5 ) * 1.2, pos.y, pos.z + ( Math.random() - 0.5 ) * 1.2 ],
+				[ ( Math.random() - 0.5 ) * 2, 1 + Math.random(), ( Math.random() - 0.5 ) * 2 ],
+				{
+					life: 1.6 + Math.random() * 1.4, s0: 1.0, s1: 5.5,
+					c0: [ 0.06, 0.055, 0.05 ], c1: [ 0.18, 0.17, 0.16 ],
+					a0: 0.32, fade: 1.5, soft: 0.0, drag: 0.8, grav: - 0.8,
 				},
 			);
 

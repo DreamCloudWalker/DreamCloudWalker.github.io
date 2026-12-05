@@ -15,6 +15,27 @@
 	#tel { top: 12px; right: 12px; text-align: right; color: #bfe0f2; }
 	#keys { bottom: 12px; left: 12px; color: #a9bccb; }
 	#keys b { color: #eaf4ff; font-weight: 500; }
+	/* 弹药面板：左下角操作提示会被 embed 模式隐藏，弹药与机体状态必须一直可见 */
+	#ammo { bottom: 12px; right: 12px; min-width: 214px; }
+	#ammo .row { display: grid; grid-template-columns: 40px 52px 1fr; align-items: center; gap: 8px; line-height: 1.9; }
+	#ammo .row b { color: #cfdde8; font-weight: 500; letter-spacing: 0.06em; }
+	#ammo .row span { text-align: right; color: #eaf4ff; font-variant-numeric: tabular-nums; }
+	#ammo .row i { position: relative; display: block; height: 4px; border-radius: 2px; background: rgba(140, 180, 210, 0.16); overflow: hidden; }
+	#ammo .row i em { position: absolute; left: 0; top: 0; bottom: 0; width: 100%; border-radius: 2px; background: #79b6e0; transition: width .12s linear; }
+	#ammo .row.gun i em { background: #f0c368; }
+	#ammo .row.msl i em { background: #e87a5c; }
+	#ammo .row.hp i em { background: #7fd6a0; }
+	#ammo .row.cool span { color: #ffb59a; }
+	#hitflash { position: absolute; inset: 0; z-index: 11; pointer-events: none; opacity: 0;
+		box-shadow: inset 0 0 160px 40px rgba(255, 60, 30, 0.65); transition: opacity .12s ease; }
+	/* 机炮固定前射：屏幕中心给一个准星，否则俯冲扫射完全没有参照 */
+	#reticle { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; z-index: 9;
+		margin: -27px 0 0 -27px; pointer-events: none; opacity: .62; }
+	#reticle::before, #reticle::after { content: ''; position: absolute; background: rgba(210, 235, 255, 0.75); }
+	#reticle::before { left: 50%; top: 0; width: 1px; height: 12px; margin-left: -0.5px; box-shadow: 0 42px 0 rgba(210, 235, 255, 0.75); }
+	#reticle::after { top: 50%; left: 0; height: 1px; width: 12px; margin-top: -0.5px; box-shadow: 42px 0 0 rgba(210, 235, 255, 0.75); }
+	#reticle i { position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px;
+		border-radius: 50%; background: rgba(235, 246, 255, 0.9); box-shadow: 0 0 5px rgba(140, 200, 255, 0.8); }
 	#tip { position: absolute; left: 50%; top: 12%; transform: translate(-50%, 0) scale(0.96); z-index: 12;
 		color: #ffe9c9; font: 500 22px/1.4 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.18em;
 		text-shadow: 0 2px 18px rgba(0, 0, 0, 0.8), 0 0 30px rgba(255, 150, 60, 0.35);
@@ -43,9 +64,16 @@
 <div id="fps" class="hud">-- fps</div>
 <div id="tel" class="hud">高度 -- m　速度 -- km/h</div>
 <div id="tip"></div>
+<div id="reticle"><i></i></div>
 <div id="warn"></div>
+<div id="hitflash"></div>
 <div id="keys" class="hud">
-	<b>W/S</b> 俯仰　<b>A/D</b> 滚转　<b>Q/E</b> 偏航　<b>Shift</b> 加速　<b>F</b> 弹射　<b>R</b> 重生　<b>T</b> 昼夜
+	<b>W/S</b> 俯仰　<b>A/D</b> 滚转　<b>Q/E</b> 偏航　<b>Shift</b> 加速　<b>空格/左键</b> 机炮　<b>K/右键</b> 导弹　<b>F</b> 弹射　<b>R</b> 重生　<b>T</b> 昼夜
+</div>
+<div id="ammo" class="hud">
+	<div class="row gun" id="rowGun"><b>机炮</b><span id="gunN">100</span><i><em id="gunBar"></em></i></div>
+	<div class="row msl" id="rowMsl"><b>导弹</b><span id="mslN">2</span><i><em id="mslBar"></em></i></div>
+	<div class="row hp" id="rowHp"><b>机体</b><span id="hpN">100</span><i><em id="hpBar"></em></i></div>
 </div>
 <div id="loader">
 	<h1>空战模拟 · WEBGPU</h1>

@@ -55,6 +55,8 @@ import { updateCameraVelocity, useStaticVelocity } from '../post/CameraVelocity.
 
 import { Flight, FLIGHT } from './Flight.js';
 import { FX } from './FX.js';
+import { Weapons } from './Weapons.js';
+import { GroundForces } from './GroundForces.js';
 
 const _up = new Vector3( 0, 1, 0 );
 
@@ -134,10 +136,30 @@ export class AirApp {
 		// ---------------------------------------------------------------- 岛屿
 		await progress( 0.10, '塑造小岛…' );
 		this.terrainData = new TerrainData();
+
+		// 防空阵地必须先于植被定下来：Vegetation 会把每辆车周围 ~17 m 的雨林清成空地，
+		// 否则 12 m 高的树冠从 200 m 高空看下去会把战车整个盖住（肉眼只见树顶）。
+		await progress( 0.13, '标定防空阵地…' );
+		this.ground = new GroundForces( { scene, terrain: this.terrainData } );
+		try {
+
+			this.ground.planSites();
+
+		} catch ( e ) {
+
+			// 岛屿地形改动后可能凑不满 12 个落点 —— 宁可没有地面防空，也不要整个场景起不来
+			console.error( '防空阵地标定失败（跳过地面防空）：', e );
+			this.ground = null;
+
+		}
+
 		if ( ! qs.has( 'noVeg' ) ) {
 
 			await progress( 0.16, '种植植被…' );
-			this.vegetation = new Vegetation( { scene, terrain: this.terrainData, village: null } );
+			this.vegetation = new Vegetation( {
+				scene, terrain: this.terrainData,
+				village: this.ground ? this.ground.villageObstacles() : null,
+			} );
 			useStaticVelocity( this.vegetation.group );
 
 		}
@@ -258,6 +280,33 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		this.flight.onExplode = ( pos, scale ) => this.fx.explode( pos, scale );
 		this.flight.onEvent = ( kind, text ) => this.showTip( text || TIPS[ kind ] || '' );
 
+		// ---------------------------------------------------------------- 武器
+		await progress( 0.39, '挂载机炮与导弹…' );
+		this.weapons = new Weapons( { scene, fx: this.fx, flight: this.flight } );
+		this.weapons.onEvent = ( kind, text ) => this.showTip( text );
+
+		// ---------------------------------------------------------------- 地面防空
+		await progress( 0.40, '部署岛上战车…' );
+		if ( this.ground ) {
+
+			this.ground.fx = this.fx;
+			this.ground.weapons = this.weapons;
+			try {
+
+				await this.ground.load( ( p, text ) => onProgress( 0.40 + p * 0.02, text ) );
+				this.ground.build();
+				this.weapons.ground = this.ground;
+
+			} catch ( e ) {
+
+				console.error( '岛上战车部署失败：', e );
+				this.ground = null;
+				this.weapons.ground = null;
+
+			}
+
+		}
+
 		// ---------------------------------------------------------------- 后处理
 		await progress( 0.42, '准备后处理…' );
 		this.underwater = new Underwater( {
@@ -300,6 +349,16 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		this.updateSun();
 		window.__airApp = this;
 		this.gpu = GPU;
+
+		// HUD（弹药 / 机体 / 命中红闪）：页面里的元素只在浏览器环境存在
+		const byId = ( id ) => ( typeof document !== 'undefined' ? document.getElementById( id ) : null );
+		this.hud = {
+			gunN: byId( 'gunN' ), gunBar: byId( 'gunBar' ), rowGun: byId( 'rowGun' ),
+			mslN: byId( 'mslN' ), mslBar: byId( 'mslBar' ), rowMsl: byId( 'rowMsl' ),
+			hpN: byId( 'hpN' ), hpBar: byId( 'hpBar' ), rowHp: byId( 'rowHp' ),
+			flash: byId( 'hitflash' ),
+		};
+		this._hudT = 0;
 
 		await progress( 0.44, '编译着色器…', 0.95 );
 		await this.precompile();
@@ -411,7 +470,10 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		this.readControls();
 		this.flight.frame( dt, this.flight.input );
 		this.flight.updateCamera( this.camera, dt );
+		if ( this.ground ) this.ground.update( dt, this.flight );
+		if ( this.weapons ) this.weapons.update( dt, this.flight.input, this.camera );
 		this.fx.update( dt, this.camera );
+		this._updateHUD( dt );
 		this.updateSun();
 
 		this.atmosphere.update( dt, this.camera.position.y );
@@ -512,6 +574,13 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		f.input.pitch = pitch;
 		f.input.yaw = yaw;
 		f.input.boost = i.down( 'ShiftLeft' ) || i.down( 'ShiftRight' );
+		// 机炮：空格或鼠标左键（鼠标只在指针锁定后开火，避免"点一下锁指针"就顺带打出一串）
+		f.input.cannon = i.down( 'Space' ) || ( i.mouseDown && i.locked );
+		// 导弹：K 键或鼠标右键，取按下沿（一次按键只发射一发）
+		const mslKey = i.hit && i.hit( 'KeyK' );
+		const mslMouse = i.rightDown && ! this._rightPrev;
+		this._rightPrev = i.rightDown;
+		f.input.missile = !! ( mslKey || mslMouse );
 
 		if ( i.hit && i.hit( 'KeyT' ) ) this.settings.timeSpeed = this.settings.timeSpeed ? 0 : 0.08;
 		if ( i.hit && i.hit( 'KeyR' ) ) f.respawn();
@@ -519,7 +588,51 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 
 	}
 
-	// 画面中央的短提示（弹射/开伞/坠毁）
+	// ---------------------------------------------------------------- HUD
+	// 10 Hz 就够了：这些数字每帧都在变，但 DOM 写入没必要跟 60 fps 同步
+	_updateHUD( dt ) {
+
+		this._hudT += dt;
+		if ( this._hudT < 0.1 || ! this.hud ) return;
+		this._hudT = 0;
+
+		const w = this.weapons;
+		const f = this.flight;
+		const H = this.hud;
+		const set = ( el, fn ) => { if ( el ) fn( el ); };
+
+		if ( w ) {
+
+			const g = w.cannon, m = w.missile;
+			const gCool = g.cool > 0;
+			set( H.gunN, ( el ) => { el.textContent = gCool ? g.cool.toFixed( 1 ) + 's' : g.ammo + '/' + g.max; } );
+			set( H.gunBar, ( el ) => {
+				el.style.width = ( gCool ? ( 1 - g.cool / g.coolTime ) : g.ammo / g.max ) * 100 + '%';
+			} );
+			set( H.rowGun, ( el ) => el.classList.toggle( 'cool', gCool ) );
+
+			const mCool = m.cool > 0;
+			set( H.mslN, ( el ) => { el.textContent = mCool ? m.cool.toFixed( 1 ) + 's' : m.ammo + '/' + m.max; } );
+			set( H.mslBar, ( el ) => {
+				el.style.width = ( mCool ? ( 1 - m.cool / m.coolTime ) : m.ammo / m.max ) * 100 + '%';
+			} );
+			set( H.rowMsl, ( el ) => el.classList.toggle( 'cool', mCool ) );
+
+		}
+
+		const hp = f ? f.hp : 0;
+		const hpF = Math.max( 0, hp / ( f ? f.maxHp : 100 ) );
+		set( H.hpN, ( el ) => { el.textContent = Math.ceil( hp ); } );
+		set( H.hpBar, ( el ) => {
+			el.style.width = hpF * 100 + '%';
+			el.style.background = hpF > 0.55 ? '#7fd6a0' : hpF > 0.28 ? '#e8c05c' : '#e8604c';
+		} );
+
+		if ( H.flash ) H.flash.style.opacity = f && f.hitFlashT > 0 ? String( Math.min( 1, f.hitFlashT * 3.2 ) ) : '0';
+
+	}
+
+	// 画面中央的短提示（弹射/开伞/坠毁/弹药）
 	showTip( text ) {
 
 		const el = typeof document !== 'undefined' && document.getElementById( 'tip' );

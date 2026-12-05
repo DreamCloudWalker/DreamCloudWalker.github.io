@@ -37,7 +37,11 @@ export const FLIGHT = {
 	leashYaw: 1.0,        // 回岛的最大额外偏航角速度（rad/s）
 	leashRamp: 300.0,     // 超出 leash 多少米后回岛转向达到最大值
 	// ---- 弹射逃生 ----
-	ejectPredict: 4.5,    // 预测 N 秒内撞地 → 自动弹射
+	// ejectPredict 原本是 4.5 s：只要俯冲角稍大就自动弹射。加了机炮/导弹之后玩家需要
+	// 俯冲扫射地面目标，4.5 s 会在"还有一个俯冲改出"的时候把人弹出去 —— 压到 2.6 s，
+	// 并且只在低空（< 160 m）才触发，既保住"救不了就弹射"的原意，又留出攻击航路。
+	ejectPredict: 2.6,    // 预测 N 秒内撞地 → 自动弹射
+	ejectPredictAlt: 160, // 只有离地低于这个高度才自动弹射
 	ejectMinClear: 22.0,  // 离地高度低于此值来不及弹（直接坠毁）
 	canopyT: 1.1,         // 座舱盖弹飞段时长（秒）
 	riseT: 3.2,           // 座椅升到顶点的时长（秒）→ 初速 = g·riseT
@@ -77,6 +81,11 @@ export class Flight {
 		this.crashes = 0;
 		this.crashT = 0;
 		this.phase = 'fly';
+
+		// 机体耐久：被地面高机打中会掉血，归零按坠毁处理（与撞地同一条爆炸/重生流程）
+		this.maxHp = 100;
+		this.hp = 100;
+		this.hitFlashT = 0;
 
 		// 输入（弧度/秒的角速度目标）与平滑后的当前值
 		this.input = { roll: 0, pitch: 0, yaw: 0, boost: false };
@@ -243,6 +252,14 @@ export class Flight {
 		this.updateSurfaces( dt );
 		this._emitExhaust( dt, input.boost );
 
+		// 耐久掉到 55% 以下开始拖黑烟：越残越浓，给玩家一个"该撤了"的信号
+		if ( this.hitFlashT > 0 ) this.hitFlashT = Math.max( 0, this.hitFlashT - dt );
+		if ( this.fx && this.hp < this.maxHp * 0.55 ) {
+
+			this.fx.damageTrail( this.position, 1 - this.hp / ( this.maxHp * 0.55 ), dt );
+
+		}
+
 		// 撞地判定：先看是否该弹射（还有时间），否则直接爆炸
 		const clearance = this.position.y - this.groundHeight();
 		if ( clearance < F.crashClear ) {
@@ -253,7 +270,7 @@ export class Flight {
 		}
 
 		const descent = - _fwd.y * this.speed;   // >0 正在下降
-		if ( descent > 1.0 && clearance > F.ejectMinClear && clearance / descent <= F.ejectPredict ) {
+		if ( descent > 1.0 && clearance > F.ejectMinClear && clearance < F.ejectPredictAlt && clearance / descent <= F.ejectPredict ) {
 
 			this.eject();
 			return;
@@ -353,6 +370,23 @@ export class Flight {
 
 			if ( h.axis === 'x' ) h.mesh.rotation.x = a * sign;
 			else h.mesh.rotation.y = a * sign;
+
+		}
+
+	}
+
+	// ------------------------------------------------------------ 受伤
+	// 地面高机命中的回调（由 Weapons 调用）。这里只做掉血与掉到 0 的坠毁，
+	// 单发的命中特效在 Weapons 里放（它知道弹着点）。
+	hit( dmg, pos ) {
+
+		if ( ! this.alive || this.phase !== 'fly' ) return;
+		this.hp -= dmg;
+		this.hitFlashT = 0.22;
+		if ( this.hp <= 0 ) {
+
+			this.hp = 0;
+			this._crash();
 
 		}
 
@@ -618,6 +652,8 @@ export class Flight {
 
 		this.alive = true;
 		this.phase = 'fly';
+		this.hp = this.maxHp;
+		this.hitFlashT = 0;
 		this.planeCrashed = false;
 		this.chuteOpen = false;
 		this.ejT = 0;
