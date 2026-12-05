@@ -741,26 +741,26 @@ export class FX {
 	// 反复重置在第 0 帧，看起来是一团常亮的光斑。这里用加法混合的火星做亮核。
 	blast( pos, scale = 0.6 ) {
 
-		// 亮核：一颗很快胀大又消失的火团。颜色压到 2.0 上下、偏橙红 —— 加法混合里
+		// 亮核：一颗很快胀大又消失的火团。颜色压在 2.0 上下、偏橙红 —— 加法混合里
 		// 通道值一到 3 以上就是纯白，看起来像"发光气泡"而不是火。
-		this.sparks.emit( [ pos.x, pos.y + 0.2, pos.z ], [ 0, 1.4, 0 ], {
-			life: 0.16 + Math.random() * 0.05,
-			s0: 1.5 * scale, s1: 5.2 * scale,
-			c0: [ 2.1, 0.78, 0.16 ], c1: [ 1.1, 0.2, 0.02 ],
-			a0: 0.95, fade: 1.1, soft: 0.12,
+		this.sparks.emit( [ pos.x, pos.y + 0.3, pos.z ], [ 0, 1.6, 0 ], {
+			life: 0.2 + Math.random() * 0.08,
+			s0: 2.4 * scale, s1: 9.0 * scale,
+			c0: [ 1.9, 0.62, 0.12 ], c1: [ 1.0, 0.19, 0.02 ],
+			a0: 0.92, fade: 1.0, soft: 0.12,
 		} );
 
 		// 四散的火星与土块
-		const n = 6 + Math.round( 6 * scale );
+		const n = 8 + Math.round( 9 * scale );
 		for ( let i = 0; i < n; i ++ ) {
 
 			const a = Math.random() * Math.PI * 2;
-			const sp = 7 + Math.random() * 22;
+			const sp = 8 + Math.random() * 30;
 			this.sparks.emit( [ pos.x, pos.y + 0.3, pos.z ], [
-				Math.cos( a ) * sp, 7 + Math.random() * 17, Math.sin( a ) * sp,
+				Math.cos( a ) * sp, 8 + Math.random() * 22, Math.sin( a ) * sp,
 			], {
-				life: 0.2 + Math.random() * 0.32, s0: 0.65 * scale, s1: 0.12,
-				c0: [ 3.0, 1.4, 0.35 ], c1: [ 0.9, 0.16, 0.02 ],
+				life: 0.22 + Math.random() * 0.38, s0: 0.95 * scale, s1: 0.12,
+				c0: [ 2.6, 1.15, 0.28 ], c1: [ 0.8, 0.15, 0.02 ],
 				a0: 1.0, fade: 1.2, soft: 0.08, grav: 24, drag: 1.1,
 			} );
 
@@ -768,9 +768,9 @@ export class FX {
 
 		// 爆炸掀起的灰烟
 		this.smoke.emit( [ pos.x, pos.y + 0.5, pos.z ], [ ( Math.random() - 0.5 ) * 3, 4 + Math.random() * 4, ( Math.random() - 0.5 ) * 3 ], {
-			life: 1.0 + Math.random() * 0.9, s0: 1.6 * scale + 0.6, s1: 8.5 * scale,
-			c0: [ 0.14, 0.125, 0.11 ], c1: [ 0.26, 0.24, 0.21 ],
-			a0: 0.38, fade: 1.4, soft: 0.0, drag: 0.8, grav: - 0.7,
+			life: 1.1 + Math.random() * 1.0, s0: 2.2 * scale + 0.8, s1: 12.5 * scale,
+			c0: [ 0.13, 0.115, 0.10 ], c1: [ 0.30, 0.275, 0.24 ],
+			a0: 0.44, fade: 1.3, soft: 0.0, drag: 0.8, grav: - 0.7,
 		} );
 
 	}

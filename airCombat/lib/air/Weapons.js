@@ -373,7 +373,7 @@ export class Weapons {
 					if ( this.fx ) {
 
 						this.fx.impact( b.p, 'metal' );
-						this.fx.blast( b.p, 0.45 );   // 打在装甲上也要有炸点
+						this.fx.blast( b.p, 0.75 );   // 打在装甲上也要有炸点
 
 					}
 					dead = true;
@@ -390,7 +390,7 @@ export class Weapons {
 					if ( this.fx ) {
 
 						this.fx.impact( b.p, 'metal' );
-						this.fx.blast( b.p, 0.35 );   // 命中机体：一小团曳光爆点
+						this.fx.blast( b.p, 0.55 );   // 命中机体：一小团曳光爆点
 
 					}
 					dead = true;
@@ -407,7 +407,7 @@ export class Weapons {
 					if ( this.fx ) {
 
 						this.fx.impact( b.p, gh <= 0.02 ? 'water' : 'ground' );
-						this.fx.blast( b.p, 0.5 );   // 打在土石/水面上要看得见炸点，不能只有尘土
+						this.fx.blast( b.p, 0.9 );   // 打在土石/水面上要看得见炸点，不能只有尘土
 
 					}
 					dead = true;
