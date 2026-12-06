@@ -7,7 +7,7 @@
 // 复用 tidewater 的工程约定：所有系统第一个参数是 renderer（Engine 实例，GPU 访问是全局的），
 // 渲染顺序与 App.js 保持一字不差，方便将来把上游的修 patch 回来。
 
-import { Vector3, Color, MathUtils, Mesh } from '../engine/index.js';
+import { Vector3, Quaternion, Color, MathUtils, Mesh } from '../engine/index.js';
 import { GPU } from '../engine/gpu/GPU.js';
 import { SunShadows } from '../engine/render/Shadows.js';
 import { FrameUniforms } from '../engine/render/Frame.js';
@@ -60,6 +60,10 @@ import { GroundForces } from './GroundForces.js';
 import { Sound } from './Sound.js';
 
 const _up = new Vector3( 0, 1, 0 );
+const _hudV = new Vector3();
+const _hudP = new Vector3();
+const _hudQ = new Quaternion();
+const _scr = { x: 0, y: 0, z: 0 };
 
 // 飞机模型/贴图在仓库根目录，而本文件在 airCombat/lib/air/ —— 必须按 **模块自身**
 // 位置解析路径。写成裸相对串的话 fetch 会相对 document（airCombatWebGPU.html）解析：
@@ -67,6 +71,10 @@ const _up = new Vector3( 0, 1, 0 );
 // 一旦挂到子路径（DreamSite 的 /dreamCloudWalker/）就会越过挂载点 404。
 const MODEL_URL = new URL( '../../../model/Su-27.obj', import.meta.url ).href;
 const TEX_URL = new URL( '../../../texture/Su-27_diffuse.png', import.meta.url ).href;
+// 法线贴图与漫反射同布局（蒙皮线/铆钉）；飞行员与弹射座椅各有自己的贴图（OBJ 里它们的 UV 是 0..1 全幅）
+const NORMAL_URL = new URL( '../../../texture/Su-27_normal.png', import.meta.url ).href;
+const PILOT_URL = new URL( '../../../texture/Su-27_pilot.png', import.meta.url ).href;
+const SEAT_URL = new URL( '../../../texture/Su-27_ejectseat.png', import.meta.url ).href;
 
 // 弹射各阶段的屏幕提示
 const TIPS = {
@@ -268,7 +276,9 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		this.flight = new Flight( { scene, terrainData: this.terrainData, fx: this.fx } );
 		try {
 
-			await this.flight.load( MODEL_URL, TEX_URL );
+			await this.flight.load( MODEL_URL, {
+				diffuse: TEX_URL, normal: NORMAL_URL, pilot: PILOT_URL, seat: SEAT_URL,
+			}, { nmFlip: qs.has( 'nmFlip' ) } );
 
 		} catch ( e ) {
 
@@ -363,8 +373,21 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 			mslN: byId( 'mslN' ), mslBar: byId( 'mslBar' ), rowMsl: byId( 'rowMsl' ),
 			hpN: byId( 'hpN' ), hpBar: byId( 'hpBar' ), rowHp: byId( 'rowHp' ),
 			flash: byId( 'hitflash' ),
+			locks: byId( 'locks' ), lockCone: byId( 'lockcone' ), reticle: byId( 'reticle' ),
 		};
 		this._hudT = 0;
+		// 锁定红框：12 辆车各一个，位置每帧由 _updateLockHUD 驱动
+		this._lockEls = [];
+		if ( this.hud.locks ) for ( let i = 0; i < 12; i ++ ) {
+
+			const el = document.createElement( 'div' );
+			el.className = 'lockbox';
+			const label = document.createElement( 'span' );
+			el.appendChild( label );
+			this.hud.locks.appendChild( el );
+			this._lockEls.push( { el, label, size: 0, shown: false, cls: '' } );
+
+		}
 
 		await progress( 0.44, '编译着色器…', 0.95 );
 		await this.precompile();
@@ -514,6 +537,7 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		this.flight.updateCamera( this.camera, dt );
 		if ( this.ground ) this.ground.update( dt, this.flight );
 		if ( this.weapons ) this.weapons.update( dt, this.flight.input, this.camera );
+		this._updateLockHUD();
 		this.fx.update( dt, this.camera );
 		this._updateHUD( dt );
 		this.updateSun();
@@ -634,6 +658,100 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 	}
 
 	// ---------------------------------------------------------------- HUD
+	// 世界坐标 → CSS 像素（out.x / out.y）与视空间深度（out.z）。在相机后方返回 false。
+	// 投影自己算，不用 camera.matrixWorldInverse：lookAt() 是先 updateWorldMatrix 再改 quaternion，
+	// 那一帧的 matrixWorldInverse 还是旧的。
+	_project( p, invQ, f, aspect, W, H, out ) {
+
+		_hudV.copy( p ).sub( this.camera.position ).applyQuaternion( invQ );
+		if ( _hudV.z > - 1 ) return false;
+		out.z = - _hudV.z;
+		out.x = ( _hudV.x * f / aspect / out.z * 0.5 + 0.5 ) * W;
+		out.y = ( 0.5 - _hudV.y * f / out.z * 0.5 ) * H;
+		return true;
+
+	}
+
+	// 锁定红框 + 准星 + 锁定锥圆环：必须每帧更新（10 Hz 的 _updateHUD 跟不上飞机）
+	_updateLockHUD() {
+
+		const H = this.hud;
+		if ( ! H || ! this.weapons ) return;
+		const cam = this.camera, dom = this.engine.domElement;
+		const W = dom.clientWidth, Hh = dom.clientHeight;
+		if ( ! W || ! Hh ) return;
+
+		const tanHalf = Math.tan( MathUtils.degToRad( cam.fov ) * 0.5 );
+		const f = 1 / ( tanHalf * ( cam.zoom || 1 ) );
+		const pxPerTan = Hh / ( 2 * tanHalf );   // 屏幕上 1 个 tan 单位 = 多少 CSS 像素
+		const inv = _hudQ.copy( cam.quaternion ).invert();
+		const flying = !! this.flight && this.flight.phase === 'fly' && this.flight.alive;
+		const L = this.weapons.lock;
+
+		// 准星与锁定锥圆环都跟着**真实炮线**（机头方向 600 m 处），而不是屏幕正中：
+		// 相机在机体 (0,8,34)、注视 (0,0,-42)，视线下俯约 6°，写死 50%/50% 的准星其实偏在炮线下方 ~100 px。
+		let noseOk = false;
+		if ( flying ) {
+
+			_hudP.set( 0, 0, - 1 ).applyQuaternion( this.flight.orientation ).multiplyScalar( 600 ).add( this.flight.position );
+			noseOk = this._project( _hudP, inv, f, cam.aspect, W, Hh, _scr );
+
+		}
+
+		if ( H.reticle ) {
+
+			H.reticle.style.display = noseOk ? 'block' : 'none';
+			if ( noseOk ) H.reticle.style.transform = `translate(${ ( _scr.x - 27 ).toFixed( 1 ) }px,${ ( _scr.y - 27 ).toFixed( 1 ) }px)`;
+
+		}
+
+		if ( H.lockCone ) {
+
+			H.lockCone.style.display = noseOk ? 'block' : 'none';
+			if ( noseOk ) {
+
+				const r = Math.tan( Math.acos( L.acquire ) ) * pxPerTan;
+				H.lockCone.style.width = H.lockCone.style.height = ( r * 2 ).toFixed( 0 ) + 'px';
+				H.lockCone.style.transform = `translate(${ ( _scr.x - r ).toFixed( 1 ) }px,${ ( _scr.y - r ).toFixed( 1 ) }px)`;
+
+			}
+
+		}
+
+		// 红框：扇形锥内的每辆存活战车一个；锁定目标高亮（脉冲），搜索中的目标虚线
+		const els = this._lockEls;
+		let n = 0;
+		this._lockLabel = null;
+		if ( flying ) {
+
+			const place = ( v ) => {
+
+				if ( n >= els.length ) return;
+				_hudP.copy( v.pos );
+				_hudP.y += 1.2;
+				if ( ! this._project( _hudP, inv, f, cam.aspect, W, Hh, _scr ) ) return;
+				const b = els[ n ++ ];
+				const size = Math.round( MathUtils.clamp( ( 7.5 / _scr.z ) * pxPerTan, 28, 180 ) );
+				if ( ! b.shown ) { b.el.style.display = 'block'; b.shown = true; }
+				if ( b.size !== size ) { b.el.style.width = b.el.style.height = size + 'px'; b.size = size; }
+				b.el.style.transform = `translate(${ ( _scr.x - size / 2 ).toFixed( 1 ) }px,${ ( _scr.y - size / 2 ).toFixed( 1 ) }px)`;
+				const isTarget = v === L.target;
+				const cls = isTarget ? ( L.locked ? 'lockbox locked' : 'lockbox seek' ) : 'lockbox';
+				if ( b.cls !== cls ) { b.el.className = cls; b.cls = cls; }
+				if ( isTarget ) this._lockLabel = b.label;
+
+			};
+
+			for ( const v of L.inCone ) place( v );
+			// 锁定目标可能已滑出"搜索"锥（还在保持锥里），单独补一个框
+			if ( L.target && ! L.inCone.includes( L.target ) ) place( L.target );
+
+		}
+
+		for ( let i = n; i < els.length; i ++ ) if ( els[ i ].shown ) { els[ i ].el.style.display = 'none'; els[ i ].shown = false; }
+
+	}
+
 	// 10 Hz 就够了：这些数字每帧都在变，但 DOM 写入没必要跟 60 fps 同步
 	_updateHUD( dt ) {
 
@@ -674,6 +792,19 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		} );
 
 		if ( H.flash ) H.flash.style.opacity = f && f.hitFlashT > 0 ? String( Math.min( 1, f.hitFlashT * 3.2 ) ) : '0';
+
+		// 锁定框下的距离读数（红框位置每帧更，文字 10 Hz 就够）
+		if ( w ) {
+
+			const L = w.lock;
+			for ( const b of this._lockEls ) {
+
+				const text = ( b.label === this._lockLabel && L.target ) ? ( L.locked ? 'LOCK ' : '' ) + ( L.dist / 1000 ).toFixed( 2 ) + ' km' : '';
+				if ( b.label.textContent !== text ) b.label.textContent = text;
+
+			}
+
+		}
 
 	}
 

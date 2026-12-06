@@ -12,7 +12,7 @@
 //   chute  座椅到顶点后开伞，飞行员缓降；飞机已坠毁爆炸，一段时间后重生
 
 import { Group, Mesh, Quaternion, Vector3, Euler } from '../engine/index.js';
-import { standard } from '../materials/Materials.js';
+import { standard, physical } from '../materials/Materials.js';
 import { loadOBJ } from '../engine/loaders/OBJ.js';
 import { loadTexture } from './Assets.js';
 
@@ -127,27 +127,63 @@ export class Flight {
 	}
 
 	// ------------------------------------------------------------ 载入模型
-	async load( objURL, texURL ) {
+	// urls: { diffuse, normal, pilot, seat }（由 AirApp 按模块位置解析好，Flight 里不写裸相对串）
+	// opts.nmFlip: 法线贴图绿通道翻转（?nmFlip 做 A/B 用）
+	async load( objURL, urls = {}, opts = {} ) {
 
 		const obj = await loadOBJ( objURL );
-		// 整个 .mtl 只有一张漫反射贴图（其余是纯色），一次采样就够
-		const map = await loadTexture( texURL );
-		// 贴图本身偏暗（平均 sRGB ≈ 0.27），不补偿的话机身在高空就是一团黑影；
-		// metalness 也压低 —— 这架 Su-27 没有环境贴图，金属度高只会更黑。
-		const mat = standard( {
+		const [ map, normalMap, pilotMap, seatMap ] = await Promise.all( [
+			loadTexture( urls.diffuse ),
+			urls.normal ? loadTexture( urls.normal, { srgb: false } ) : null,
+			urls.pilot ? loadTexture( urls.pilot ) : null,
+			urls.seat ? loadTexture( urls.seat ) : null,
+		] );
+
+		// 机身：漫反射图集 + 同布局的切线空间法线贴图（蒙皮线/铆钉）+ 清漆层。
+		// 贴图本身偏暗（平均 sRGB ≈ 0.27），albedoBoost 保留原来的 1.85 补偿；metalness 从 0.12 提到
+		// 0.25 —— 场景里已经装了真 IBL（Environment 的预过滤 env cube + SH9），金属度不再只会变黑。
+		const mat = physical( {
 			name: 'su27body',
 			color: 0xffffff,
 			roughness: 0.5,
-			metalness: 0.12,
-			textures: { planeMap: map },
-			surface: `
+			metalness: 0.25,
+			clearcoat: 0.55,
+			clearcoatRoughness: 0.14,
+			envMapIntensity: 1.15,
+			textures: normalMap ? { planeMap: map, planeNormal: normalMap } : { planeMap: map },
+			uniforms: {
+				albedoBoost: [ 'f32', 1.85 ],
+				normalScale: [ 'f32', opts.nmFlip ? - 1 : 1 ],
+			},
+			surface: /* wgsl */`
 	let c = textureSample( planeMap, smpAnisoRepeat, in.uv );
-	s.albedo = c.rgb * mat.color * 1.85;
+	let lum = dot( c.rgb, vec3f( 0.2126, 0.7152, 0.0722 ) );
+	s.albedo = c.rgb * mat.color * mat.albedoBoost;
+	// 深色迷彩块略糙、浅色略亮；纯黑的面板线同时压一点 AO
+	s.roughness = clamp( mat.roughness + ( 0.16 - lum ) * 0.55, 0.16, 0.9 );
+	s.ao = mix( 0.75, 1.0, smoothstep( 0.0, 0.05, lum ) );
+` + ( normalMap ? /* wgsl */`
+	let nm = textureSample( planeNormal, smpAnisoRepeat, in.uv ).xyz * 2.0 - 1.0;
+	s.normal = perturbNormalByMap( in.P, in.N, in.uv, vec3f( nm.xy * mat.normalScale, nm.z ) );
+` : '' ),
+		} );
+		const glass = physical( {
+			name: 'su27glass', color: 0x0b1218, roughness: 0.04, metalness: 0.0,
+			clearcoat: 1.0, clearcoatRoughness: 0.03, envMapIntensity: 1.5,
+			opacity: 0.5, transparent: true,
+		} );
+		// 飞行员 / 弹射座椅：OBJ 里这两件的 UV 是 0..1 全幅，为各自的贴图而做，
+		// 套机身图集会整片错位（这就是"UV 没对齐"的来源）。
+		const partMat = ( tex, name, roughness, metalness ) => tex ? standard( {
+			name, color: 0xffffff, roughness, metalness,
+			textures: { partMap: tex },
+			surface: /* wgsl */`
+	let c = textureSample( partMap, smpAnisoRepeat, in.uv );
+	s.albedo = c.rgb * 1.3;
 `,
-		} );
-		const glass = standard( {
-			name: 'su27glass', color: 0x0a0f14, roughness: 0.06, metalness: 0.0, opacity: 0.55, transparent: true,
-		} );
+		} ) : mat;
+		const pilotMat = partMat( pilotMap, 'su27pilot', 0.85, 0.0 );
+		const seatMat = partMat( seatMap, 'su27seat', 0.6, 0.3 );
 
 		const HINGE_X = [ 'Elevator', 'Aileron', 'Flap', 'Volet', 'Brake' ];
 		const HINGE_Y = [ 'Rudder' ];
@@ -159,7 +195,11 @@ export class Flight {
 			// 部件名如 ElevatorL01 / RudderR01：去掉左右后缀和序号得到类别
 			const kind = part.object.replace( /[LR]?\d+$/, '' );
 			const isGlass = /glass/i.test( part.object ) || /glass/i.test( part.material );
-			const m = new Mesh( part.geometry, isGlass ? glass : mat );
+			// 材质按 OBJ 的 usemtl 分派（比 object 名可靠）：pilot / seat 各有自己的贴图
+			const matName = part.material || '';
+			const m = new Mesh( part.geometry, isGlass ? glass
+				: /pilot$/i.test( matName ) ? pilotMat
+					: /seat$/i.test( matName ) ? seatMat : mat );
 			m.name = part.name;
 			m.userData.object = part.object;
 

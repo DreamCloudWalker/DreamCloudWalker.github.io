@@ -30,14 +30,33 @@
 	#ammo .row.cool span { color: #ffb59a; }
 	#hitflash { position: absolute; inset: 0; z-index: 11; pointer-events: none; opacity: 0;
 		box-shadow: inset 0 0 160px 40px rgba(255, 60, 30, 0.65); transition: opacity .12s ease; }
-	/* 机炮固定前射：屏幕中心给一个准星，否则俯冲扫射完全没有参照 */
-	#reticle { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; z-index: 9;
-		margin: -27px 0 0 -27px; pointer-events: none; opacity: .62; }
+	/* 机炮准星：跟随真实炮线（由 AirApp 每帧写 transform），不再写死屏幕正中 */
+	#reticle { position: absolute; left: 0; top: 0; width: 54px; height: 54px; z-index: 9;
+		pointer-events: none; opacity: .62; will-change: transform; }
 	#reticle::before, #reticle::after { content: ''; position: absolute; background: rgba(210, 235, 255, 0.75); }
 	#reticle::before { left: 50%; top: 0; width: 1px; height: 12px; margin-left: -0.5px; box-shadow: 0 42px 0 rgba(210, 235, 255, 0.75); }
 	#reticle::after { top: 50%; left: 0; height: 1px; width: 12px; margin-top: -0.5px; box-shadow: 42px 0 0 rgba(210, 235, 255, 0.75); }
 	#reticle i { position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px;
 		border-radius: 50%; background: rgba(235, 246, 255, 0.9); box-shadow: 0 0 5px rgba(140, 200, 255, 0.8); }
+	/* 锁定：机头前方的扇形锥（淡虚线圆）+ 锥内每辆战车一个红框；锁定目标脉冲并显示距离 */
+	#lockcone { position: absolute; left: 0; top: 0; z-index: 8; display: none; pointer-events: none;
+		box-sizing: border-box; border: 1px dashed rgba(255, 90, 70, 0.30); border-radius: 50%; will-change: transform; }
+	#locks { position: absolute; inset: 0; z-index: 9; pointer-events: none; overflow: hidden; }
+	.lockbox { position: absolute; left: 0; top: 0; display: none; box-sizing: border-box; will-change: transform;
+		border: 2px solid rgba(255, 64, 48, 0.95);
+		box-shadow: 0 0 10px rgba(255, 64, 48, 0.55), inset 0 0 8px rgba(255, 64, 48, 0.25); }
+	.lockbox::before, .lockbox::after { content: ''; position: absolute; width: 34%; height: 34%; border: 2px solid #ff5a48; }
+	.lockbox::before { left: -6px; top: -6px; border-right: none; border-bottom: none; }
+	.lockbox::after { right: -6px; bottom: -6px; border-left: none; border-top: none; }
+	.lockbox.seek { border-style: dashed; opacity: .7; box-shadow: none; }
+	.lockbox.locked { animation: lockpulse .5s infinite alternate; }
+	.lockbox span { position: absolute; left: 50%; top: 100%; transform: translate(-50%, 4px); white-space: nowrap;
+		color: #ff8a78; font: 500 11px/1.2 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .08em;
+		text-shadow: 0 1px 6px rgba(0, 0, 0, .8); }
+	@keyframes lockpulse {
+		from { box-shadow: 0 0 6px rgba(255, 64, 48, .45), inset 0 0 6px rgba(255, 64, 48, .2); }
+		to { box-shadow: 0 0 18px rgba(255, 64, 48, .9), inset 0 0 12px rgba(255, 64, 48, .4); }
+	}
 	#tip { position: absolute; left: 50%; top: 12%; transform: translate(-50%, 0) scale(0.96); z-index: 12;
 		color: #ffe9c9; font: 500 22px/1.4 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.18em;
 		text-shadow: 0 2px 18px rgba(0, 0, 0, 0.8), 0 0 30px rgba(255, 150, 60, 0.35);
@@ -69,16 +88,18 @@
 <div id="fps" class="hud">-- fps</div>
 <div id="tel" class="hud">高度 -- m　速度 -- km/h</div>
 <div id="tip"></div>
+<div id="lockcone"></div>
+<div id="locks"></div>
 <div id="reticle"><i></i></div>
 <div id="warn"></div>
 <div id="hitflash"></div>
 <div id="keys" class="hud">
 	<div><b>W/S</b> 俯仰　<b>A/D</b> 滚转　<b>Q/E</b> 偏航　<b>Shift</b> 加速　<b>F</b> 弹射　<b>R</b> 重生　<b>T</b> 昼夜</div>
-	<div class="sub"><b>空格 / 左键</b> 机炮（按住连射，打空 100 发冷却 10 s）　<b>K / 右键</b> 导弹（2 枚打空冷却 20 s）　弹药无限</div>
+	<div class="sub"><b>空格 / 左键</b> 机炮（按住连射，打空 200 发冷却 6 s）　<b>K / 右键</b> 导弹（4 枚打空冷却 12 s）　<b>机头对准敌人自动锁定</b>（红框，导弹追踪锁定目标）　弹药无限</div>
 </div>
 <div id="ammo" class="hud">
-	<div class="row gun" id="rowGun"><b>机炮</b><span id="gunN">100</span><i><em id="gunBar"></em></i></div>
-	<div class="row msl" id="rowMsl"><b>导弹</b><span id="mslN">2</span><i><em id="mslBar"></em></i></div>
+	<div class="row gun" id="rowGun"><b>机炮</b><span id="gunN">200</span><i><em id="gunBar"></em></i></div>
+	<div class="row msl" id="rowMsl"><b>导弹</b><span id="mslN">4</span><i><em id="mslBar"></em></i></div>
 	<div class="row hp" id="rowHp"><b>机体</b><span id="hpN">100</span><i><em id="hpBar"></em></i></div>
 </div>
 <div id="loader">

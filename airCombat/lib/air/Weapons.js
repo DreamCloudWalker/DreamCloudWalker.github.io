@@ -1,8 +1,8 @@
 // 机载武器：机炮（曳光弹）+ 空对地导弹。
 //
 // 规则（用户指定）：
-//   · 机炮弹药无限，但每打 100 发强制冷却 10 秒；
-//   · 导弹每打 2 发强制冷却 20 秒。
+//   · 机炮弹药无限，但每打 200 发强制冷却 6 秒；
+//   · 导弹每打 4 发强制冷却 12 秒。
 // 两者都是"弹匣"式：打空进冷却，冷却结束自动装满。
 //
 // 三个子系统：
@@ -27,6 +27,7 @@ const _d = new Vector3();
 const _prev = new Vector3();
 const _tail = new Vector3();
 const _tmpV = new Vector3();
+const _head = new Vector3();
 const _up = new Vector3( 0, 1, 0 );
 const _zAxis = new Vector3( 0, 0, 1 );
 
@@ -154,15 +155,23 @@ export class Weapons {
 		this.ground = null;      // AirApp 在 GroundForces 建好后挂上
 		this.onEvent = null;     // ( kind, text )
 
-		// 机炮：100 发 / 冷却 10 秒，射速 1800 发/分（30 发/秒 → 3.3 秒打完一个弹匣）
-		this.cannon = { max: 100, ammo: 100, coolTime: 10, cool: 0, interval: 1 / 30, acc: 0, speed: 940, life: 2.4, dmg: 2.2 };
-		// 导弹：2 发 / 冷却 20 秒
-		this.missile = { max: 2, ammo: 2, coolTime: 20, cool: 0, speed0: 90, speed1: 420, dmg: 140, life: 9 };
+		// 机炮：200 发 / 冷却 6 秒，射速 1800 发/分（30 发/秒 → 约 6.7 秒打完一个弹匣）
+		this.cannon = { max: 200, ammo: 200, coolTime: 6, cool: 0, interval: 1 / 30, acc: 0, speed: 940, life: 2.4, dmg: 2.2 };
+		// 导弹：4 发 / 冷却 12 秒
+		this.missile = { max: 4, ammo: 4, coolTime: 12, cool: 0, speed0: 150, speed1: 560, dmg: 140, life: 12, turn: 4.6, prox: 16 };
 
 		this.bullets = [];
 		this.missiles = [];
-		this.tracers = new TracerRenderer( { scene, capacity: 1024 } );
+		this.tracers = new TracerRenderer( { scene, capacity: 2048 } );
 		this._pylon = 0;
+
+		// 锁定：机头前方锥形（扇形面）内的目标先"搜索"，持续对准 need 秒后"锁定"。
+		// 锁定目标导弹必定追踪；没锁也能打（退回旧的"锥内最近"兜底）。
+		this.lock = {
+			target: null, t: 0, locked: false, dist: 0, inCone: [],
+			acquire: Math.cos( 12 * Math.PI / 180 ), keep: Math.cos( 17 * Math.PI / 180 ),
+			range: 2600, keepRange: 3000, need: 0.35, grace: 0.45, lost: 0,
+		};
 
 		this._buildMissileAssets();
 
@@ -208,6 +217,7 @@ export class Weapons {
 	// ---------------------------------------------------------------- 每帧
 	update( dt, input, camera ) {
 
+		if ( this.flight ) this._updateLock( dt );
 		if ( this.flight ) this._updateGuns( dt, input );
 		this.camera = camera || this.camera;
 
@@ -233,6 +243,71 @@ export class Weapons {
 
 	}
 
+	// ---------------------------------------------------------------- 锁定
+	// 每帧在机头前方的锥形里挑目标：角度越正、距离越近分越高；已经在锁的目标加一点粘性，
+	// 避免两辆车在锥边缘时来回跳。持续对准 need 秒才算"锁定"，锁定后导弹必定追踪它。
+	_updateLock( dt ) {
+
+		const L = this.lock, f = this.flight;
+		L.inCone.length = 0;
+		if ( ! f || f.phase !== 'fly' || ! f.alive || ! this.ground ) {
+
+			L.target = null; L.t = 0; L.locked = false; L.lost = 0;
+			return;
+
+		}
+
+		_b.set( 0, 0, - 1 ).applyQuaternion( f.orientation );
+		const p = f.position;
+		let best = null, bestScore = - Infinity;
+
+		for ( const v of this.ground.vehicles ) {
+
+			if ( ! v.alive ) continue;
+			_a.set( v.pos.x - p.x, v.pos.y + 1.2 - p.y, v.pos.z - p.z );
+			const d = _a.length();
+			if ( d > L.keepRange ) continue;
+			const dot = _a.dot( _b ) / Math.max( d, 1e-3 );
+			if ( dot > L.acquire && d < L.range ) {
+
+				L.inCone.push( v );
+				let score = dot - d * 1e-5;
+				if ( v === L.target ) score += 0.02;
+				if ( score > bestScore ) { bestScore = score; best = v; }
+
+			} else if ( v === L.target && dot > L.keep ) {
+
+				// 目标还在"保持"锥里：不算候选，但先别丢
+				best = best || v;
+
+			}
+
+		}
+
+		if ( best && best === L.target ) {
+
+			L.t += dt;
+			L.lost = 0;
+
+		} else if ( ! best && L.target && L.lost < L.grace ) {
+
+			// 目标短暂滑出锥外：先留着（保持锁定计时），超过 grace 秒才真丢
+			L.lost += dt;
+			best = L.target;
+
+		} else {
+
+			L.t = 0;
+			L.lost = 0;
+
+		}
+
+		L.target = best;
+		L.dist = best ? Math.hypot( best.pos.x - p.x, best.pos.y + 1.2 - p.y, best.pos.z - p.z ) : 0;
+		L.locked = !! best && L.t >= L.need;
+
+	}
+
 	// ---------------------------------------------------------------- 机炮 / 导弹发射
 	_updateGuns( dt, input ) {
 
@@ -250,7 +325,7 @@ export class Weapons {
 				if ( c.ammo <= 0 ) {
 
 					c.cool = c.coolTime;
-					if ( this.onEvent ) this.onEvent( 'gunEmpty', '机炮过热 · 冷却 10 秒' );
+					if ( this.onEvent ) this.onEvent( 'gunEmpty', '机炮过热 · 冷却 ' + c.coolTime + ' 秒' );
 					break;
 
 				}
@@ -271,7 +346,7 @@ export class Weapons {
 			if ( this.missile.ammo <= 0 ) {
 
 				this.missile.cool = this.missile.coolTime;
-				if ( this.onEvent ) this.onEvent( 'mslEmpty', '导弹挂架复位 · 冷却 20 秒' );
+				if ( this.onEvent ) this.onEvent( 'mslEmpty', '导弹挂架复位 · 冷却 ' + this.missile.coolTime + ' 秒' );
 
 			}
 
@@ -295,10 +370,12 @@ export class Weapons {
 		const v = new Vector3().copy( dir ).multiplyScalar( this.cannon.speed ).add( f.velocity );
 		this.bullets.push( {
 			p: _a.clone(), v, life: this.cannon.life, dmg: this.cannon.dmg,
-			owner: 'plane', len: 16, width: 0.26, rgb: [ 3.4, 2.5, 1.25 ],
+			// 曳光要"看得清"：追尾相机几乎顺着弹道看，光条被透视压成几个像素，
+			// 所以拉长、加粗、过曝（bloom 会带出光晕），并在 _updateBullets 里再补一个头部亮块
+			owner: 'plane', len: 46, width: 0.42, rgb: [ 5.2, 3.9, 1.9 ],
 		} );
 
-		if ( this.fx ) this.fx.muzzleFlash( _a, dir, 0.9, [ 3.2, 2.2, 0.9 ] );
+		if ( this.fx ) this.fx.muzzleFlash( _a, dir, 1.35, [ 3.2, 2.2, 0.9 ] );
 		if ( this.sound ) this.sound.cannon( 0 );
 
 	}
@@ -319,7 +396,7 @@ export class Weapons {
 			node, p, v: new Vector3().copy( dir ).multiplyScalar( this.missile.speed0 ),
 			speed: this.missile.speed0, life: this.missile.life, target: null, trailAcc: 0,
 		};
-		m.target = this._pickTarget( p, dir );
+		m.target = this.lock.target || this._pickTarget( p, dir );
 		this.missiles.push( m );
 
 		if ( this.fx ) this.fx.muzzleFlash( p, dir, 1.6, [ 3.0, 1.7, 0.55 ] );
@@ -418,6 +495,8 @@ export class Weapons {
 
 			if ( dead ) {
 
+				// 高机弹是时间引信：飞到点就空爆（一小团火光 + 黑烟），弹幕才有"炸开"的层次
+				if ( b.life <= 0 && b.owner === 'aa' && this.fx ) this.fx.flak( b.p, 1 );
 				this.bullets.splice( i, 1 );
 				continue;
 
@@ -427,8 +506,23 @@ export class Weapons {
 			const sp = b.v.length();
 			_tail.copy( b.p ).addScaledVector( b.v, - b.len / Math.max( 1, sp ) );
 			const dist = camPos.distanceTo( b.p );
-			const width = b.width + dist * ( b.owner === 'plane' ? 0.0010 : 0.0013 );
-			tr.add( b.p, _tail, b.rgb[ 0 ], b.rgb[ 1 ], b.rgb[ 2 ], width, camPos );
+			const width = b.width + dist * ( b.owner === 'plane' ? 0.0024 : 0.0022 );
+			// 高机弹贴到相机脸上时，30 m 长的光条会横贯整个屏幕（一条巨大的光柱）。
+			// 距离相机 40 m 内按距离淡出并收窄：远看是密集弹幕，贴脸时不再糊屏。
+			const near = b.owner === 'aa' ? Math.min( 1, Math.max( 0, ( dist - 8 ) / 32 ) ) : 1;
+			if ( near > 0.02 ) {
+
+				tr.add( b.p, _tail, b.rgb[ 0 ] * near, b.rgb[ 1 ] * near, b.rgb[ 2 ] * near, width * ( 0.4 + 0.6 * near ), camPos );
+
+			}
+
+			if ( b.owner === 'plane' ) {
+
+				// 头部亮块：追尾视角下光条被透视压扁，靠它才认得出"子弹在哪"
+				_head.copy( b.p ).addScaledVector( b.v, - 2.0 / Math.max( 1, sp ) );
+				tr.add( b.p, _head, b.rgb[ 0 ] * 1.3, b.rgb[ 1 ] * 1.3, b.rgb[ 2 ] * 1.3, width * 2.2, camPos );
+
+			}
 
 		}
 
@@ -436,12 +530,12 @@ export class Weapons {
 
 	}
 
-	// 供战车调用：高射机枪曳光弹
-	spawnAA( from, dir, speed = 780, dmg = 0.85, len = 13, rgb = [ 3.1, 1.15, 0.32 ] ) {
+	// 供战车调用：高射机枪曳光弹。fuse = 时间引信（秒）：飞到点就空爆，不落到几公里外的海面上
+	spawnAA( from, dir, speed = 780, dmg = 0.85, len = 30, rgb = [ 3.1, 1.15, 0.32 ], fuse = 2.6 ) {
 
 		this.bullets.push( {
-			p: from.clone(), v: new Vector3().copy( dir ).multiplyScalar( speed ), life: 2.6, dmg,
-			owner: 'aa', len, width: 0.45, rgb,
+			p: from.clone(), v: new Vector3().copy( dir ).multiplyScalar( speed ), life: fuse, dmg,
+			owner: 'aa', len, width: 0.6, rgb,
 		} );
 		if ( this.sound ) this.sound.aaShot( this.camera ? this.camera.position.distanceTo( from ) : 0 );
 
@@ -456,7 +550,7 @@ export class Weapons {
 			m.life -= dt;
 			m.speed = Math.min( this.missile.speed1, m.speed + 260 * dt );
 
-			if ( m.target && ! m.target.alive ) m.target = null;
+			if ( m.target && ! m.target.alive ) m.target = this.lock.target;   // 目标被毁：改追当前锁定目标
 
 			if ( m.target ) {
 
@@ -464,8 +558,8 @@ export class Weapons {
 				const d = _b.length();
 				_a.copy( m.v ).normalize();
 				_b.multiplyScalar( 1 / Math.max( d, 1e-3 ) );
-				// 有限转向：3.2/s 混入，转弯半径随速度变化
-				const k = Math.min( 1, 3.2 * dt );
+				// 有限转向：turn/s 混入，转弯半径随速度变化
+				const k = Math.min( 1, this.missile.turn * dt );
 				_a.lerp( _b, k ).normalize();
 				m.v.copy( _a ).multiplyScalar( m.speed );
 
@@ -499,7 +593,7 @@ export class Weapons {
 
 			// 命中 / 自毁
 			let boom = false;
-			if ( m.target && m.p.distanceTo( m.target.pos ) < 13 ) boom = true;
+			if ( m.target && m.p.distanceTo( m.target.pos ) < this.missile.prox ) boom = true;
 			if ( ! boom && this.ground && m.p.y <= this.ground.groundHeight( m.p.x, m.p.z ) ) boom = true;
 			if ( ! boom && m.life <= 0 ) boom = true;
 

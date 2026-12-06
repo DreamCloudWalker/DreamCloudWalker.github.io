@@ -29,13 +29,13 @@ const _axisX = new Vector3( 1, 0, 0 );
 
 // ---------------------------------------------------------------- 型号表
 // aa: 高射机枪参数；dmg 是"每发打到飞机"的伤害。
-// 实测一次 14 s 的平飞掠过（100 血）在 dmg≈0.8 时会掉 80 血 —— 太狠了；
-// 现在压到 0.34~0.42 并把散布放宽，一次完整穿越大约掉 25~35 血，够紧张但活得下来。
+// 现在的取向是"打不准但弹幕密"：点射更长、射速更快、散布更大，并且每次点射带一个随机瞄准误差、
+// 提前量用的是带误差的陈旧速度估计（leadErr）。这样弹幕会围着飞机走，而不是发发咬住。
 export const TYPES = [
-	{ id: 'type87_aw', label: '87式自行高炮', perType: 3, hp: 50, aa: { interval: 0.085, burst: 5, reload: [ 1.3, 2.2 ], spread: 0.0125, dmg: 0.42 } },
-	{ id: 'type89', label: '89式步兵战车', perType: 3, hp: 55, aa: { interval: 0.10, burst: 4, reload: [ 1.8, 2.8 ], spread: 0.0150, dmg: 0.36 } },
-	{ id: 'hayate_ifv', label: '疾风IFV', perType: 3, hp: 48, aa: { interval: 0.075, burst: 6, reload: [ 1.5, 2.5 ], spread: 0.0135, dmg: 0.34 } },
-	{ id: 'raiju_ifv', label: '雷兽IFV', perType: 3, hp: 60, aa: { interval: 0.095, burst: 5, reload: [ 1.6, 2.6 ], spread: 0.0125, dmg: 0.40 } },
+	{ id: 'type87_aw', label: '87式自行高炮', perType: 3, hp: 50, aa: { interval: 0.055, burst: 9, reload: [ 1.3, 2.2 ], spread: 0.019, dmg: 0.24, aimErr: 0.018, leadErr: 0.28 } },
+	{ id: 'type89', label: '89式步兵战车', perType: 3, hp: 55, aa: { interval: 0.062, burst: 8, reload: [ 1.8, 2.8 ], spread: 0.022, dmg: 0.21, aimErr: 0.018, leadErr: 0.28 } },
+	{ id: 'hayate_ifv', label: '疾风IFV', perType: 3, hp: 48, aa: { interval: 0.050, burst: 10, reload: [ 1.5, 2.5 ], spread: 0.020, dmg: 0.20, aimErr: 0.018, leadErr: 0.28 } },
+	{ id: 'raiju_ifv', label: '雷兽IFV', perType: 3, hp: 60, aa: { interval: 0.058, burst: 9, reload: [ 1.6, 2.6 ], spread: 0.019, dmg: 0.23, aimErr: 0.018, leadErr: 0.28 } },
 ];
 
 const AA_RANGE = 1500;        // 高机有效射程（米）
@@ -299,6 +299,8 @@ export class GroundForces {
 			aimYaw: 0, aimElev: 0.25,
 			hp: t.hp, maxHp: t.hp, alive: true,
 			burst: 0, fireT: 0, reload: rand() * 2.0,
+			// 瞄准用的"陈旧速度估计"与点射级瞄准误差（见 _aim）
+			estVel: new Vector3(), estT: 0, errYaw: 0, errElev: 0, aimDist: 0, shots: 0,
 			burn: 0, hitFlash: 0,
 			matHull: new Matrix4(), matTurret: new Matrix4(), matGun: new Matrix4(),
 			muzzle: new Vector3(),
@@ -418,12 +420,22 @@ export class GroundForces {
 		const geo = this.models[ v.type.id ];
 		const t = v.type.aa;
 
-		// 提前量：按弹速 780 m/s 估飞行时间（不做迭代，近距离够用）
+		// 提前量：用"陈旧且带误差"的速度估计（每 0.5~1.0 s 才刷新一次），而不是飞机的真实速度。
+		// 飞机一机动，弹幕就整体滞后 —— 打得不准，但看起来是一整片追着你跑的弹幕。
+		v.estT -= dt;
+		if ( v.estT <= 0 && vel ) {
+
+			v.estT = 0.5 + Math.random() * 0.5;
+			v.estVel.copy( vel ).multiplyScalar( 1 + ( Math.random() - 0.5 ) * 2 * t.leadErr );
+
+		}
+
 		_vA.copy( target );
-		if ( vel ) _vA.addScaledVector( vel, Math.min( 1.2, v.pos.distanceTo( target ) / AA_MUZZLE ) );
+		if ( vel ) _vA.addScaledVector( v.estVel, Math.min( 1.2, v.pos.distanceTo( target ) / AA_MUZZLE ) );
 		_vB.subVectors( _vA, v.pos );
 
 		const dist = _vB.length();
+		v.aimDist = dist;
 		const rangeOk = dist > AA_MIN_RANGE && dist < AA_RANGE;
 
 		// 目标方位（世界）→ 车体局部（hull 可能带坡度，用逆变换最准）
@@ -436,11 +448,12 @@ export class GroundForces {
 		const horiz = Math.hypot( _vC.x, _vC.z );
 		const wantElev = Math.atan2( _vC.y, Math.max( horiz, 1e-3 ) );
 
-		v.aimYaw = wantYaw;
-		v.aimElev = Math.max( - 0.10, Math.min( 1.30, wantElev ) );   // -6° ~ +74°
+		// 点射级瞄准误差：每个点射整体偏一个随机角度（点射结束清零），所以弹着是"围着你走"
+		v.aimYaw = wantYaw + v.errYaw;
+		v.aimElev = Math.max( - 0.10, Math.min( 1.30, wantElev + v.errElev ) );   // -6° ~ +74°
 
 		// 转速限制
-		let dy = wrapPi( wantYaw - v.turretYaw );
+		let dy = wrapPi( v.aimYaw - v.turretYaw );
 		const maxY = TURRET_RATE * dt;
 		v.turretYaw += Math.max( - maxY, Math.min( maxY, dy ) );
 		const de = v.aimElev - v.elev;
@@ -448,7 +461,7 @@ export class GroundForces {
 		v.elev += Math.max( - maxE, Math.min( maxE, de ) );
 
 		// 开火：方位/俯仰都对准、在射程内、有射界
-		const aligned = Math.abs( wrapPi( wantYaw - v.turretYaw ) ) < 0.055 && Math.abs( v.aimElev - v.elev ) < 0.05;
+		const aligned = Math.abs( wrapPi( v.aimYaw - v.turretYaw ) ) < 0.055 && Math.abs( v.aimElev - v.elev ) < 0.05;
 
 		if ( v.burst > 0 ) {
 
@@ -458,7 +471,13 @@ export class GroundForces {
 				this._shoot( v, t.spread, t.dmg );
 				v.burst --;
 				v.fireT = t.interval;
-				if ( v.burst === 0 ) v.reload = t.reload[ 0 ] + Math.random() * ( t.reload[ 1 ] - t.reload[ 0 ] );
+				if ( v.burst === 0 ) {
+
+					v.reload = t.reload[ 0 ] + Math.random() * ( t.reload[ 1 ] - t.reload[ 0 ] );
+					v.errYaw = 0;
+					v.errElev = 0;
+
+				}
 
 			}
 
@@ -469,6 +488,8 @@ export class GroundForces {
 
 				v.burst = t.burst;
 				v.fireT = 0;
+				v.errYaw = ( Math.random() - 0.5 ) * 2 * t.aimErr;
+				v.errElev = ( Math.random() - 0.5 ) * 2 * t.aimErr;
 
 			}
 
@@ -495,7 +516,12 @@ export class GroundForces {
 		_vA.z += ( Math.random() - 0.5 ) * jitter * 2;
 		_vA.normalize();
 
-		this.weapons.spawnAA( from, _vA, AA_MUZZLE, dmg );
+		// 时间引信：飞到目标距离附近就空爆（不会一路飞到几公里外的海面上）；每 4 发换一颗黄绿曳光，
+		// 弹幕才有可读的层次
+		const fuse = v.aimDist / AA_MUZZLE + 0.1 + Math.random() * 0.25;
+		v.shots ++;
+		const rgb = v.shots % 4 === 0 ? [ 2.4, 2.6, 0.7 ] : [ 3.1, 1.15, 0.32 ];
+		this.weapons.spawnAA( from, _vA, AA_MUZZLE, dmg, 30, rgb, fuse );
 
 		if ( this.fx ) {
 

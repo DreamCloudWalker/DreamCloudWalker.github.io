@@ -472,12 +472,19 @@ export class FX {
 		this.sparks = new GlowPool( { scene, count: 320, blending: 'additive', label: 'spark' } );
 		// 黑烟：普通混合 + 由远到近排序
 		this.smoke = new GlowPool( { scene, count: 520, blending: 'normal', label: 'smoke', sort: true } );
+		// 高机弹空爆的黑烟单独一个池：弹幕加密后空爆 + 地面弹着会把 smoke 池打满，
+		// 残骸/受损拖烟就冒不出来了
+		this.flakPool = new GlowPool( { scene, count: 300, blending: 'normal', label: 'flak', sort: true } );
+		// 空爆的亮核也单独一个池：弹幕加密后 12 辆车的高机枪口焰会把 sparks 池（320）吃到接近满，
+		// 亮核挤不进去就只剩黑烟，看不出"炸开"
+		this.flakCore = new GlowPool( { scene, count: 120, blending: 'additive', label: 'flakCore' } );
 		this.fireball = new Fireball( { scene } );
 		this.chute = new Parachute( { scene } );
 
 		this.exhaustAcc = 0;
 		this.boomT = - 1;
 		this.boomPos = new Vector3();
+		this._flakBudget = 12;
 
 	}
 
@@ -775,6 +782,36 @@ export class FX {
 
 	}
 
+	// -------------------------------------------------- 高机弹空爆
+	// 时间引信到点的一小团火光 + 两团黑烟。**不能**用 Fireball（单实例，高频调用会被反复重置到第 0 帧）。
+	// 限流 12 次/秒：12 辆车同时开火时不至于把池子打满。
+	flak( pos, scale = 1 ) {
+
+		if ( this._flakBudget < 1 ) return;
+		this._flakBudget -= 1;
+
+		this.flakCore.emit( [ pos.x, pos.y, pos.z ], [ 0, 0, 0 ], {
+			life: 0.12, s0: 3.0 * scale, s1: 11.0 * scale,
+			c0: [ 2.2, 1.3, 0.5 ], c1: [ 0.9, 0.2, 0.03 ],
+			a0: 0.9, fade: 1.2, soft: 0.1,
+		} );
+
+		for ( let i = 0; i < 2; i ++ ) {
+
+			this.flakPool.emit(
+				[ pos.x + ( Math.random() - 0.5 ) * 3, pos.y + ( Math.random() - 0.5 ) * 3, pos.z + ( Math.random() - 0.5 ) * 3 ],
+				[ ( Math.random() - 0.5 ) * 5, ( Math.random() - 0.5 ) * 4, ( Math.random() - 0.5 ) * 5 ],
+				{
+					life: 1.4 + Math.random() * 0.8, s0: 4.0 * scale, s1: 16.0 * scale,
+					c0: [ 0.06, 0.055, 0.05 ], c1: [ 0.16, 0.155, 0.15 ],
+					a0: 0.4, fade: 1.4, soft: 0.0, drag: 1.2,
+				},
+			);
+
+		}
+
+	}
+
 	// 导弹尾焰：每帧从尾喷口喷 1~4 颗（寿命极短，连起来就是一道火舌）
 	rocketExhaust( pos, dir, dt ) {
 
@@ -869,12 +906,15 @@ export class FX {
 	update( dt, camera ) {
 
 		if ( camera ) this._cam.copy( camera.position );
+		this._flakBudget = Math.min( 12, this._flakBudget + 12 * dt );
 		this.fireball.update( dt );
 		this._updateSmoke( dt );
 		this.exhaust.update( dt, camera );
 		this.rocket.update( dt, camera );
 		this.sparks.update( dt, camera );
 		this.smoke.update( dt, camera );
+		this.flakPool.update( dt, camera );
+		this.flakCore.update( dt, camera );
 
 	}
 
