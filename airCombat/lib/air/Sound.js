@@ -77,14 +77,38 @@ export class Sound {
 			const master = this.master = ctx.createGain();
 			master.gain.value = this.volume;
 			// 机炮 30 发/秒很容易叠爆，压一道总线压缩把峰值收住
+			// 机炮 30 发/秒很容易叠爆，压一道总线压缩把峰值收住。
+			// 阈值别压太狠：爆炸的"炸点"全在最初几十毫秒，-12 dB 会直接把它拍平成一坨
+			// 低频，听感就是"闷"而不是"震撼"。
 			const comp = ctx.createDynamicsCompressor();
-			comp.threshold.value = - 12;
-			comp.knee.value = 10;
-			comp.ratio.value = 6;
-			comp.attack.value = 0.003;
-			comp.release.value = 0.18;
+			comp.threshold.value = - 6;
+			comp.knee.value = 8;
+			comp.ratio.value = 3.5;
+			comp.attack.value = 0.004;
+			comp.release.value = 0.24;
 			master.connect( comp ).connect( ctx.destination );
 			this.noise = this._makeNoise( 1.0 );
+
+			// 爆炸的空间感：一条固定的反馈延迟（0.17 s 一轮、低通 1.6 kHz、反馈 0.42），
+			// 爆炸只往里送一点，就有开阔地形上的回声。**只建一次** —— 每次爆炸都新建延迟线
+			// 会一直挂在 destination 上，等于长期漏节点。
+			const verb = this.verbIn = ctx.createGain();
+			verb.gain.value = 1;
+			const dl = ctx.createDelay( 1.0 );
+			dl.delayTime.value = 0.17;
+			const damp = ctx.createBiquadFilter();
+			damp.type = 'lowpass';
+			damp.frequency.value = 1600;
+			const fb = ctx.createGain();
+			fb.gain.value = 0.42;
+			verb.connect( dl );
+			dl.connect( damp );
+			damp.connect( fb );
+			fb.connect( dl );                 // 反馈回路：一串逐渐变暗的回声
+			const verbOut = this.verbOut = ctx.createGain();
+			verbOut.gain.value = 0.85;
+			damp.connect( verbOut );
+			verbOut.connect( master );
 
 		} catch ( e ) {
 
@@ -288,41 +312,97 @@ export class Sound {
 	}
 
 	// ---------------------------------------------------------------- 爆炸
-	// 低频"轰" + 长尾噪声。power 控规模（坠机 1.15、导弹 1.5、战车 1.45）。
+	// 五层叠加，缺一层都会"不够震撼"：
+	//   1. 起爆脆响（~0.1 s 的高频噪声）：近处先听到一声"炸"；
+	//   2. 主爆轰（噪声低通从 3 kHz 扫到 110 Hz）：火球本身；
+	//   3. 次声（正弦 88 → 28 Hz）：胸口那一下，靠低音单元和身体才听得到；
+	//   4. 低音谐波（三角波 176 → 56 Hz）：小喇叭放不出 30 Hz，这层让它"听着有低音"；
+	//   5. 长尾隆隆（2.6 s 的极低频噪声）：爆炸过去之后地面还在响。
+	// 整组再送一路进固定混响，才有开阔地形上的回声。power 控规模
+	// （坠机 1.15 / 导弹 1.5 / 战车 1.45）。
 	boom( dist = 0, power = 1 ) {
 
+		if ( dist > 4000 ) return;
 		if ( ! this._rate( 'boom', 0.03 ) ) return;
 		const ctx = this._ensure();
 		if ( ! ctx ) return;
 		const t = ctx.currentTime;
-		const p = Math.min( 1.8, Math.max( 0.4, power ) );
+		const p = Math.min( 2.0, Math.max( 0.4, power ) );
 		const a = atten( dist );
-		const dur = 0.9 + 0.5 * p;
+		const far = Math.min( 1, dist / 1400 );     // 1.4 km 外高频全没，只剩闷响
+		const dur = 1.0 + 0.5 * p;
 
-		const src = this._noiseVoice( dur );
-		const lp = ctx.createBiquadFilter();
-		lp.type = 'lowpass';
-		lp.Q.value = 0.8;
-		lp.frequency.setValueAtTime( 2600, t );
-		lp.frequency.exponentialRampToValueAtTime( 90, t + dur * 0.85 );
-		const g = ctx.createGain();
-		g.gain.setValueAtTime( 0.0001, t );
-		g.gain.exponentialRampToValueAtTime( 0.55 * p * a, t + 0.012 );
-		g.gain.exponentialRampToValueAtTime( 0.0001, t + dur );
-		src.connect( lp ).connect( g ).connect( this.master );
-		this._start( src, t );
+		// 所有层先汇到一个总线：统一进混响、统一进 master
+		const bus = ctx.createGain();
+		bus.gain.value = 1;
+		bus.connect( this.master );
+		if ( this.verbIn ) {
 
-		// 低频冲击波：这一层才是"爆炸"和"白噪声"的区别
-		const osc = ctx.createOscillator();
-		osc.type = 'sine';
-		osc.frequency.setValueAtTime( 78, t );
-		osc.frequency.exponentialRampToValueAtTime( 28, t + 0.55 );
-		const og = ctx.createGain();
-		og.gain.setValueAtTime( 0.42 * p * a, t );
-		og.gain.exponentialRampToValueAtTime( 0.0001, t + 0.6 );
-		osc.connect( og ).connect( this.master );
-		osc.start( t );
-		osc.stop( t + 0.62 );
+			const send = ctx.createGain();
+			send.gain.value = 0.55 * ( 1 - far * 0.5 );
+			bus.connect( send ).connect( this.verbIn );
+
+		}
+
+		// 1. 起爆脆响
+		const n1 = this._noiseVoice( 0.14 );
+		const hp = ctx.createBiquadFilter();
+		hp.type = 'highpass';
+		hp.frequency.value = 500 + far * 900;
+		const lp1 = ctx.createBiquadFilter();
+		lp1.type = 'lowpass';
+		lp1.frequency.value = 9000 - far * 6000;
+		const g1 = ctx.createGain();
+		g1.gain.setValueAtTime( 0.0001, t );
+		g1.gain.exponentialRampToValueAtTime( 0.5 * p * a * ( 1 - far * 0.75 ), t + 0.006 );
+		g1.gain.exponentialRampToValueAtTime( 0.0001, t + 0.13 );
+		n1.connect( hp ).connect( lp1 ).connect( g1 ).connect( bus );
+		this._start( n1, t );
+
+		// 2. 主爆轰
+		const n2 = this._noiseVoice( dur );
+		const lp2 = ctx.createBiquadFilter();
+		lp2.type = 'lowpass';
+		lp2.Q.value = 0.7;
+		lp2.frequency.setValueAtTime( 3000 - far * 1600, t );
+		lp2.frequency.exponentialRampToValueAtTime( 110, t + dur * 0.9 );
+		const g2 = ctx.createGain();
+		g2.gain.setValueAtTime( 0.0001, t );
+		g2.gain.exponentialRampToValueAtTime( 0.45 * p * a, t + 0.01 );
+		g2.gain.exponentialRampToValueAtTime( 0.0001, t + dur );
+		n2.connect( lp2 ).connect( g2 ).connect( bus );
+		this._start( n2, t );
+
+		// 3 + 4. 次声 + 低音谐波
+		for ( const [ type, f0, f1, amp, len ] of [ [ 'sine', 88, 28, 0.72, 0.95 ], [ 'triangle', 176, 56, 0.32, 0.6 ] ] ) {
+
+			const osc = ctx.createOscillator();
+			osc.type = type;
+			osc.frequency.setValueAtTime( f0, t );
+			osc.frequency.exponentialRampToValueAtTime( f1, t + len * 0.8 );
+			const g = ctx.createGain();
+			g.gain.setValueAtTime( 0.0001, t );
+			g.gain.exponentialRampToValueAtTime( amp * p * a, t + 0.012 );
+			g.gain.exponentialRampToValueAtTime( 0.0001, t + len );
+			osc.connect( g ).connect( bus );
+			osc.start( t );
+			osc.stop( t + len + 0.02 );
+
+		}
+
+		// 5. 长尾隆隆：慢起、慢落，像爆炸过去后地面还在嗡嗡响
+		const n3 = this._noiseVoice( 3.0 );
+		const lp3 = ctx.createBiquadFilter();
+		lp3.type = 'lowpass';
+		lp3.frequency.value = 170;
+		const g3 = ctx.createGain();
+		g3.gain.setValueAtTime( 0.0001, t );
+		g3.gain.linearRampToValueAtTime( 0.34 * p * a, t + 0.22 );
+		// 指数斜坡在增益域里掉得极快，1 s 后就没声了；用带时间常数的目标值才是
+		// "自然衰减"的听感 —— 每 0.75 s 掉到 37%，2 s 之后仍有余响。
+		g3.gain.setTargetAtTime( 0.0001, t + 0.3, 0.75 );
+		n3.connect( lp3 ).connect( g3 ).connect( bus );
+		this._start( n3, t );
 
 	}
 

@@ -504,7 +504,7 @@ export class Flight {
 		this.crashT = 0;
 		this.group.visible = false;
 		this.crashes ++;
-		if ( this.onExplode ) this.onExplode( this.position, 1.15 );
+		if ( this.onExplode ) this.onExplode( this.position, 1.15, 1.6 );   // 火球 1.15，声音按 1.6 的力度
 		if ( this.onEvent ) this.onEvent( 'crash' );
 
 	}
@@ -613,7 +613,7 @@ export class Flight {
 				this.crashEjT = this.ejT;
 				this.crashPos.copy( this.position );
 				this.group.visible = false;
-				if ( this.onExplode ) this.onExplode( this.position, 1.35 );
+				if ( this.onExplode ) this.onExplode( this.position, 1.35, 1.6 );
 
 			}
 

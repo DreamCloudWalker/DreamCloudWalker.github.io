@@ -603,12 +603,13 @@ export class FX {
 	}
 
 	// -------------------------------------------------- 爆炸
-	explode( pos, scale = 1 ) {
+	// power 只影响声音（缺省跟火球尺寸一致）：坠毁的火球不必更大，但要更"重"。
+	explode( pos, scale = 1, power = scale ) {
 
 		this.boomPos.copy( pos );
 		this.boomT = 0;
 		this.fireball.spawn( pos, scale );
-		this._sfx( 'boom', this._cam.distanceTo( pos ), scale );
+		this._sfx( 'boom', this._cam.distanceTo( pos ), power );
 
 		// 火星：向四周抛射
 		for ( let i = 0; i < 90; i ++ ) {

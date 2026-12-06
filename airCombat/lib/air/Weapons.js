@@ -27,7 +27,6 @@ const _d = new Vector3();
 const _prev = new Vector3();
 const _tail = new Vector3();
 const _tmpV = new Vector3();
-const _head = new Vector3();
 const _up = new Vector3( 0, 1, 0 );
 const _zAxis = new Vector3( 0, 0, 1 );
 // 干扰弹抛射用的机体系三轴
@@ -153,6 +152,141 @@ export class TracerRenderer {
 
 }
 
+// ---------------------------------------------------------------- 机炮子弹
+// 子弹要"小椭圆形"，不能是一根光柱。做法：一圈顶点围成椭圆，中心最亮、边缘全透明，
+// 加法混合下自然长成一颗发光椭圆核。椭圆永远正对相机，长轴取弹道在成像平面上的投影：
+// 侧面看是短椭圆，正好顺着弹道看就是一个圆点 —— 任何视角都不会再拉成长棍。
+export class BulletOval {
+
+	constructor( { scene, capacity = 512, segments = 12 } = {} ) {
+
+		const SEG = this.seg = segments;
+		const V = SEG + 1;               // 每颗：1 个中心 + 一圈边缘
+		this.cap = capacity;
+		this.pos = new Float32Array( capacity * V * 3 );
+		this.col = new Float32Array( capacity * V * 4 );
+
+		const idx = new Uint32Array( capacity * SEG * 3 );
+		for ( let i = 0; i < capacity; i ++ ) {
+
+			const b = i * V, o = i * SEG * 3;
+			for ( let k = 0; k < SEG; k ++ ) {
+
+				idx[ o + k * 3 ] = b;
+				idx[ o + k * 3 + 1 ] = b + 1 + k;
+				idx[ o + k * 3 + 2 ] = b + 1 + ( k + 1 ) % SEG;
+
+			}
+
+		}
+
+		const g = this.geometry = new BufferGeometry();
+		g.setAttribute( 'position', new BufferAttribute( this.pos, 3 ) );
+		g.setAttribute( 'color', new BufferAttribute( this.col, 4 ) );
+		g.setIndex( new BufferAttribute( idx, 1 ) );
+		g.setDrawRange( 0, 0 );
+
+		this.material = new Material( {
+			name: 'bulletOval',
+			lit: false,
+			transparent: true,
+			blending: 'additive',
+			depthWrite: false,
+			side: 'double',
+			vertexColors: true,
+			surface: /* wgsl */`
+	s.albedo = vec3f( 0.0 );
+	s.emissive = in.color.rgb;
+	s.alpha = in.color.a;
+	s.roughness = 1.0;
+	s.metalness = 0.0;
+`,
+		} );
+
+		this.mesh = new Mesh( g, this.material );
+		this.mesh.frustumCulled = false;
+		this.mesh.castShadow = false;
+		this.mesh.receiveShadow = false;
+		this.mesh.renderOrder = 7;
+		scene.add( this.mesh );
+		this.n = 0;
+
+		this._view = new Vector3();
+		this._ax = new Vector3();
+		this._ay = new Vector3();
+		this._proj = new Vector3();
+
+	}
+
+	begin() { this.n = 0; }
+
+	// center: 弹头位置；vel: 速度（定椭圆长轴）；rL / rS: 长、短半轴（米）
+	add( center, vel, rgb, rL, rS, camPos ) {
+
+		if ( this.n >= this.cap ) return;
+		const view = this._view.subVectors( center, camPos );
+		const d = view.length();
+		if ( d < 0.5 ) return;
+		view.multiplyScalar( 1 / d );
+
+		// 弹道在成像平面（垂直于视线）上的投影 → 椭圆长轴
+		const proj = this._proj.copy( vel );
+		const vl = proj.length();
+		proj.addScaledVector( view, - proj.dot( view ) );
+		const pl = proj.length();
+		let aL = rL, aS = rS;
+
+		if ( vl > 1 && pl > vl * 0.12 ) {
+
+			this._ax.copy( proj ).multiplyScalar( 1 / pl );
+
+		} else {
+
+			// 几乎顺着弹道看（追尾视角）：退化成圆点，横向随便挑一个方向
+			this._ax.crossVectors( view, _up );
+			if ( this._ax.lengthSq() < 1e-6 ) this._ax.set( 1, 0, 0 );
+			else this._ax.normalize();
+			aL = aS = ( rL + rS ) * 0.5;
+
+		}
+
+		this._ay.crossVectors( view, this._ax ).normalize();
+
+		const i = this.n * ( this.seg + 1 );
+		const P = this.pos, C = this.col;
+		const p0 = i * 3, c0 = i * 4;
+		P[ p0 ] = center.x; P[ p0 + 1 ] = center.y; P[ p0 + 2 ] = center.z;
+		C[ c0 ] = rgb[ 0 ]; C[ c0 + 1 ] = rgb[ 1 ]; C[ c0 + 2 ] = rgb[ 2 ]; C[ c0 + 3 ] = 1.0;
+
+		const step = Math.PI * 2 / this.seg;
+		for ( let k = 0; k < this.seg; k ++ ) {
+
+			const a = k * step;
+			const ca = Math.cos( a ) * aL, sa = Math.sin( a ) * aS;
+			const q = p0 + ( k + 1 ) * 3, qc = c0 + ( k + 1 ) * 4;
+			P[ q ] = center.x + this._ax.x * ca + this._ay.x * sa;
+			P[ q + 1 ] = center.y + this._ax.y * ca + this._ay.y * sa;
+			P[ q + 2 ] = center.z + this._ax.z * ca + this._ay.z * sa;
+			// 边缘 alpha = 0：椭圆没有硬边，加法混合下就是一团圆润的光
+			C[ qc ] = rgb[ 0 ] * 0.55; C[ qc + 1 ] = rgb[ 1 ] * 0.55; C[ qc + 2 ] = rgb[ 2 ] * 0.55; C[ qc + 3 ] = 0.0;
+
+		}
+
+		this.n ++;
+
+	}
+
+	end() {
+
+		this.geometry.setDrawRange( 0, this.n * this.seg * 3 );
+		this.geometry.attributes.position.needsUpdate = true;
+		this.geometry.attributes.color.needsUpdate = true;
+		this.mesh.visible = this.n > 0;
+
+	}
+
+}
+
 // ---------------------------------------------------------------- 武器总成
 export class Weapons {
 
@@ -193,6 +327,7 @@ export class Weapons {
 		this.bullets = [];
 		this.missiles = [];
 		this.tracers = new TracerRenderer( { scene, capacity: 2048 } );
+		this.ovals = new BulletOval( { scene, capacity: 512 } );   // 机炮子弹（小椭圆光点）
 		this._pylon = 0;
 
 		// 锁定：机头前方锥形（扇形面）内的目标先"搜索"，持续对准 need 秒后"锁定"。
@@ -416,11 +551,12 @@ export class Weapons {
 		).normalize();
 
 		const v = new Vector3().copy( dir ).multiplyScalar( this.cannon.speed ).add( f.velocity );
+		// 子弹画成一颗小椭圆光点（3.4 × 1.7 m），不再拉成几十米的光柱。
+		// 每发尺寸带一点随机，30 发/秒连起来才不会像同一条直线上的等距刻度。
+		const j = 0.88 + Math.random() * 0.28;
 		this.bullets.push( {
 			p: _a.clone(), v, life: this.cannon.life, dmg: this.cannon.dmg,
-			// 曳光要"看得清"：追尾相机几乎顺着弹道看，光条被透视压成几个像素，
-			// 所以拉长、加粗、过曝（bloom 会带出光晕），并在 _updateBullets 里再补一个头部亮块
-			owner: 'plane', len: 46, width: 0.42, rgb: [ 5.2, 3.9, 1.9 ],
+			owner: 'plane', rL: 1.7 * j, rS: 0.85 * j, rgb: [ 5.2, 3.9, 1.9 ],
 		} );
 
 		if ( this.fx ) this.fx.muzzleFlash( _a, dir, 1.35, [ 3.2, 2.2, 0.9 ] );
@@ -717,7 +853,9 @@ export class Weapons {
 	_updateBullets( dt, camera ) {
 
 		const tr = this.tracers;
+		const ov = this.ovals;
 		tr.begin();
+		ov.begin();
 		const camPos = camera ? camera.position : _tmpV.set( 0, 0, 0 );
 
 		for ( let i = this.bullets.length - 1; i >= 0; i -- ) {
@@ -790,31 +928,35 @@ export class Weapons {
 
 			}
 
-			// 曳光：沿速度方向拉出一段光条，宽度随距离增粗（远处才看得见）
+			const dist = camPos.distanceTo( b.p );
+
+			if ( b.owner === 'plane' ) {
+
+				// 机炮弹：一颗会发的椭圆光点。远处按距离略微放大，免得飞出几百米就彻底看不见；
+				// 但放大要封顶 —— 弹道是往远处收拢的，远处越放越大就会在准星附近糊成一片白。
+				const grow = 1 + Math.min( dist, 700 ) * 0.0014;
+				ov.add( b.p, b.v, b.rgb, b.rL * grow, b.rS * grow, camPos );
+				continue;
+
+			}
+
+			// 高机弹：仍是长曳光 —— 远处那一片弹幕要靠它才看得出来
 			const sp = b.v.length();
 			_tail.copy( b.p ).addScaledVector( b.v, - b.len / Math.max( 1, sp ) );
-			const dist = camPos.distanceTo( b.p );
-			const width = b.width + dist * ( b.owner === 'plane' ? 0.0024 : 0.0022 );
+			const width = b.width + dist * 0.0022;
 			// 高机弹贴到相机脸上时，30 m 长的光条会横贯整个屏幕（一条巨大的光柱）。
 			// 距离相机 40 m 内按距离淡出并收窄：远看是密集弹幕，贴脸时不再糊屏。
-			const near = b.owner === 'aa' ? Math.min( 1, Math.max( 0, ( dist - 8 ) / 32 ) ) : 1;
+			const near = Math.min( 1, Math.max( 0, ( dist - 8 ) / 32 ) );
 			if ( near > 0.02 ) {
 
 				tr.add( b.p, _tail, b.rgb[ 0 ] * near, b.rgb[ 1 ] * near, b.rgb[ 2 ] * near, width * ( 0.4 + 0.6 * near ), camPos );
 
 			}
 
-			if ( b.owner === 'plane' ) {
-
-				// 头部亮块：追尾视角下光条被透视压扁，靠它才认得出"子弹在哪"
-				_head.copy( b.p ).addScaledVector( b.v, - 2.0 / Math.max( 1, sp ) );
-				tr.add( b.p, _head, b.rgb[ 0 ] * 1.3, b.rgb[ 1 ] * 1.3, b.rgb[ 2 ] * 1.3, width * 2.2, camPos );
-
-			}
-
 		}
 
 		tr.end();
+		ov.end();
 
 	}
 
