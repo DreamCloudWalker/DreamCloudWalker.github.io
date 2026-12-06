@@ -437,6 +437,11 @@ export class Flight {
 		// 只靠翼尖那 1.4 m 的小副翼，桶滚时整片机翼几乎看不出在动。
 		this.surfaces.flap += ( this.rates.roll * max * 0.62 - this.surfaces.flap ) * k;
 
+		// 视觉约定（不是空气动力学）：舵面跟着"这一端要被推走的方向"偏。
+		// 抬头 → 升降舵后缘下扣；左滚 → 左侧副翼/襟副翼后缘下扣；左偏航 → 方向舵后缘向右。
+		// 真实气动恰好相反（抬头是后缘上抬），想要真实版把这里改成 + 1。
+		const SURFACE_DIR = - 1;
+
 		for ( const h of this.hinges ) {
 
 			// 按部件类别映射到操纵量：升降舵同向、副翼左右差动、方向舵同向；
@@ -456,8 +461,8 @@ export class Flight {
 
 			}
 
-			if ( h.axis === 'x' ) h.mesh.rotation.x = a * sign;
-			else h.mesh.rotation.y = a * sign;
+			if ( h.axis === 'x' ) h.mesh.rotation.x = a * sign * SURFACE_DIR;
+			else h.mesh.rotation.y = a * sign * SURFACE_DIR;
 
 		}
 
