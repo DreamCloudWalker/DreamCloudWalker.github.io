@@ -441,19 +441,18 @@ export class Flight {
 
 			// 按部件类别映射到操纵量：升降舵同向、副翼左右差动、方向舵同向；
 			// 襟翼做襟副翼同向差动；前缘缝翼/减速板巡航里不动（保留网格，将来做起降再驱动）。
-			const object = h.mesh.userData.object || '';
 			let a = 0, sign = 1;
 			if ( h.kind === 'Elevator' ) a = this.surfaces.elevator;
 			else if ( h.kind === 'Rudder' ) a = this.surfaces.rudder;
 			else if ( h.kind === 'Aileron' ) {
 
 				a = this.surfaces.aileron;
-				sign = /R\d+$/.test( object ) ? - 1 : 1;
+				sign = this._wingSign( h );
 
 			} else if ( h.kind === 'Flap' ) {
 
 				a = this.surfaces.flap;
-				sign = /R\d+$/.test( object ) ? - 1 : 1;
+				sign = this._wingSign( h );
 
 			}
 
@@ -461,6 +460,17 @@ export class Flight {
 			else h.mesh.rotation.y = a * sign;
 
 		}
+
+	}
+
+	// 副翼 / 襟副翼的左右差动方向。
+	// 机头朝 -Z、机尾 +Z，操纵面后缘在 +z 一侧：rotation.x < 0 时后缘才往上抬。
+	// 左滚（rates.roll > 0）时右翼抬起、左翼下沉 —— 下沉那一侧要减升力，所以
+	// 左下（-X 侧取负）、右上（+X 侧取正）。命名里的 L/R 与 x 符号一致，但直接按
+	// 几何 x 判断更稳：换模型 / 改命名都不会再翻。
+	_wingSign( h ) {
+
+		return h.mesh.position.x > 0 ? 1 : - 1;
 
 	}
 
