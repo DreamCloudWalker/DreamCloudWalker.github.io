@@ -478,6 +478,10 @@ export class FX {
 		// 空爆的亮核也单独一个池：弹幕加密后 12 辆车的高机枪口焰会把 sparks 池（320）吃到接近满，
 		// 亮核挤不进去就只剩黑烟，看不出"炸开"
 		this.flakCore = new GlowPool( { scene, count: 120, blending: 'additive', label: 'flakCore' } );
+		// 热诱饵：镁光火点（加法）+ 白烟。都是独立池 —— 一次抛 4 颗、每颗烧 5 秒，
+		// 借用 sparks / smoke 会把机炮火星和残骸拖烟挤出去。
+		this.flareCore = new GlowPool( { scene, count: 260, blending: 'additive', label: 'flareCore' } );
+		this.flareSmoke = new GlowPool( { scene, count: 300, blending: 'normal', label: 'flareSmoke', sort: true } );
 		this.fireball = new Fireball( { scene } );
 		this.chute = new Parachute( { scene } );
 
@@ -812,6 +816,44 @@ export class FX {
 
 	}
 
+	// 热诱饵：一颗亮到过曝的镁光火点，一路掉一路冒白烟。life 用来让它在最后 30% 熄灭，
+	// 否则 5 秒都是一颗恒星，看着不像"烧完的诱饵"。
+	flare( pos, vel, dt, life ) {
+
+		const fade = Math.min( 1, Math.max( 0.15, life / 1.4 ) );
+		const n = Math.min( 2, Math.max( 1, Math.round( 42 * dt ) ) );
+		for ( let i = 0; i < n; i ++ ) {
+
+			this.flareCore.emit(
+				[ pos.x + ( Math.random() - 0.5 ) * 0.8, pos.y + ( Math.random() - 0.5 ) * 0.8, pos.z + ( Math.random() - 0.5 ) * 0.8 ],
+				[ - vel.x * 0.15 + ( Math.random() - 0.5 ) * 4, - vel.y * 0.15 + ( Math.random() - 0.5 ) * 4, - vel.z * 0.15 + ( Math.random() - 0.5 ) * 4 ],
+				{
+					// 尺寸/亮度都压过一轮：一次抛 4 颗、每颗 70 颗/秒时，加法混合会糊成一个
+					// 直径几米的纯白光团，看不出是"一颗颗掉下去的诱饵"。
+					life: 0.13 + Math.random() * 0.09, s0: 1.3, s1: 2.7,
+					c0: [ 2.6 * fade, 1.45 * fade, 0.5 * fade ], c1: [ 1.0 * fade, 0.22, 0.03 ],
+					a0: 0.82, fade: 1.15, soft: 0.12, drag: 2.0,
+				},
+			);
+
+		}
+
+		if ( Math.random() < 26 * dt ) {
+
+			this.flareSmoke.emit(
+				[ pos.x + ( Math.random() - 0.5 ) * 1.2, pos.y, pos.z + ( Math.random() - 0.5 ) * 1.2 ],
+				[ - vel.x * 0.1 + ( Math.random() - 0.5 ) * 2.5, 1.2 + Math.random() * 2.2, - vel.z * 0.1 + ( Math.random() - 0.5 ) * 2.5 ],
+				{
+					life: 1.4 + Math.random() * 1.2, s0: 1.1, s1: 6.2,
+					c0: [ 0.40, 0.385, 0.365 ], c1: [ 0.72, 0.705, 0.69 ],
+					a0: 0.32, fade: 1.3, soft: 0.0, drag: 0.5, grav: - 0.5,
+				},
+			);
+
+		}
+
+	}
+
 	// 导弹尾焰：每帧从尾喷口喷 1~4 颗（寿命极短，连起来就是一道火舌）
 	rocketExhaust( pos, dir, dt ) {
 
@@ -915,6 +957,8 @@ export class FX {
 		this.smoke.update( dt, camera );
 		this.flakPool.update( dt, camera );
 		this.flakCore.update( dt, camera );
+		this.flareCore.update( dt, camera );
+		this.flareSmoke.update( dt, camera );
 
 	}
 

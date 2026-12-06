@@ -24,7 +24,12 @@ export const FLIGHT = {
 	rollRate: 2.3,        // rad/s
 	pitchRate: 1.0,
 	yawRate: 0.42,
-	smooth: 4.0,          // 操纵输入的平滑（1/s）
+	smooth: 4.0,          // 按下时的操纵输入平滑（1/s）
+	// 松键用的平滑率。原来按下/松开共用 smooth=4：松手后操纵量按指数衰减，
+	// 残余的"积分量"是 速率/smooth = 0.909/4 ≈ 0.23 rad ≈ 13° —— 实测按住 S 半秒后松开，
+	// 飞机还会多抬 13° 的机头。松键改成一档快得多的速率，残余只有 ~2.5°。
+	smoothRelease: 22.0,
+	surfaceMax: 0.62,     // 舵面最大偏角（rad）≈ 35°，从追尾机位看得清
 	camBack: 34.0,        // 追尾距离（米）：机身占画面约三成宽，还能看清舵面与尾焰
 	camUp: 8.0,
 	camLook: 42.0,        // 注视点前移
@@ -92,7 +97,7 @@ export class Flight {
 		// 输入（弧度/秒的角速度目标）与平滑后的当前值
 		this.input = { roll: 0, pitch: 0, yaw: 0, boost: false };
 		this.rates = { roll: 0, pitch: 0, yaw: 0 };
-		this.surfaces = { elevator: 0, aileron: 0, rudder: 0 };
+		this.surfaces = { elevator: 0, aileron: 0, flap: 0, rudder: 0 };
 
 		this._camPos = new Vector3();
 		this._camUp = new Vector3( 0, 1, 0 );
@@ -187,6 +192,14 @@ export class Flight {
 
 		const HINGE_X = [ 'Elevator', 'Aileron', 'Flap', 'Volet', 'Brake' ];
 		const HINGE_Y = [ 'Rudder' ];
+		// 铰链线：真实舵面绕**前缘**铰接（副翼/升降舵/襟翼/方向舵都是后缘操纵面），
+		// 前缘缝翼（Volet）挂点在贴着翼面的一侧（后缘），减速板绕自身中线翻起。
+		//
+		// 这一条是"机翼好像没动"的根因：原来一律取几何包围盒中心当枢轴，于是一块薄板
+		// 绕自己中线原地扭 —— 前缘往上、后缘往下，位移互相抵消。实测升降舵 3.6 m 长、
+		// 偏 21° 时后缘只走 0.64 m，在 34 m 的追尾机位下约 12 px，等于没动。
+		// 改成前缘铰接后同样是 3.6 m 的板子，后缘位移翻倍到 1.3 m。
+		const HINGE_EDGE = { Elevator: 'min', Aileron: 'min', Flap: 'min', Rudder: 'min', Volet: 'max', Brake: 'mid' };
 		// 弹射件：座舱盖(含玻璃) / 座椅 / 飞行员 —— 各自单独留一个网格，弹射时整体脱离机身
 		const EJECT = { Canopy01: 'canopy', Glass_Canopy01: 'canopy', Eject_Seat01: 'seat', Pilot01: 'pilot' };
 
@@ -210,6 +223,10 @@ export class Flight {
 
 				const bb = part.geometry.boundingBox;
 				const pivot = new Vector3().addVectors( bb.min, bb.max ).multiplyScalar( 0.5 );
+				// 铰链线挪到前缘（机头 -Z，后缘操纵面的前缘就是较小的 z）
+				const edge = HINGE_EDGE[ kind ] || 'mid';
+				if ( edge === 'min' ) pivot.z = bb.min.z;
+				else if ( edge === 'max' ) pivot.z = bb.max.z;
 				part.geometry.translate( - pivot.x, - pivot.y, - pivot.z );
 				m.position.copy( pivot );
 				this.hinges.push( { mesh: m, axis, kind, base: pivot.clone() } );
@@ -254,11 +271,20 @@ export class Flight {
 	frame( dt, input ) {
 
 		const F = FLIGHT;
-		// 输入平滑（松键回零）
-		const k = 1 - Math.exp( - F.smooth * dt );
+		// 输入平滑：按下慢、松开快（见 FLIGHT.smoothRelease 的说明）。按下有个 ~0.25 s 的
+		// 建立过程才像"打舵"；松开必须立刻收，否则松手后还会多转十几度。
+		const pressing = Math.abs( this.input.roll ) + Math.abs( this.input.pitch ) + Math.abs( this.input.yaw ) > 0;
+		const k = 1 - Math.exp( - ( pressing ? F.smooth : F.smoothRelease ) * dt );
 		this.rates.roll += ( this.input.roll - this.rates.roll ) * k;
 		this.rates.pitch += ( this.input.pitch - this.rates.pitch ) * k;
 		this.rates.yaw += ( this.input.yaw - this.rates.yaw ) * k;
+		// 指数衰减永远不会真的到 0：低于阈值直接掐死，避免"松手后残余的万分之一"
+		// 让飞机继续缓慢改姿态（视觉上是"松手了还在漂"）
+		for ( const a of [ 'roll', 'pitch', 'yaw' ] ) {
+
+			if ( this.input[ a ] === 0 && Math.abs( this.rates[ a ] ) < 1e-4 ) this.rates[ a ] = 0;
+
+		}
 
 		if ( this.phase !== 'fly' ) {
 
@@ -401,17 +427,20 @@ export class Flight {
 
 	updateSurfaces( dt ) {
 
-		// 舵面偏角跟操纵输入同步（视觉用，最大 ±25°）
-		const max = 0.44;
-		const k = 1 - Math.exp( - 8 * dt );
+		// 舵面偏角跟操纵输入同步（视觉用，最大 ±FLIGHT.surfaceMax ≈ 35°）
+		const max = FLIGHT.surfaceMax;
+		const k = 1 - Math.exp( - 10 * dt );
 		this.surfaces.elevator += ( - this.rates.pitch * max - this.surfaces.elevator ) * k;
 		this.surfaces.aileron += ( this.rates.roll * max - this.surfaces.aileron ) * k;
 		this.surfaces.rudder += ( - this.rates.yaw * max - this.surfaces.rudder ) * k;
+		// 襟副翼：苏-27 的内侧襟翼在滚转时也差动参与（flaperon），只是幅度比外侧副翼小。
+		// 只靠翼尖那 1.4 m 的小副翼，桶滚时整片机翼几乎看不出在动。
+		this.surfaces.flap += ( this.rates.roll * max * 0.62 - this.surfaces.flap ) * k;
 
 		for ( const h of this.hinges ) {
 
 			// 按部件类别映射到操纵量：升降舵同向、副翼左右差动、方向舵同向；
-			// 襟翼/前缘缝翼/减速板在巡航里不动（这里保留网格不偏移，将来做起降再驱动）。
+			// 襟翼做襟副翼同向差动；前缘缝翼/减速板巡航里不动（保留网格，将来做起降再驱动）。
 			const object = h.mesh.userData.object || '';
 			let a = 0, sign = 1;
 			if ( h.kind === 'Elevator' ) a = this.surfaces.elevator;
@@ -419,6 +448,11 @@ export class Flight {
 			else if ( h.kind === 'Aileron' ) {
 
 				a = this.surfaces.aileron;
+				sign = /R\d+$/.test( object ) ? - 1 : 1;
+
+			} else if ( h.kind === 'Flap' ) {
+
+				a = this.surfaces.flap;
 				sign = /R\d+$/.test( object ) ? - 1 : 1;
 
 			}
@@ -719,7 +753,7 @@ export class Flight {
 		this.orientation.identity();
 		this.position.set( 60, FLIGHT.startAlt, 1500 );
 		this.rates.roll = this.rates.pitch = this.rates.yaw = 0;
-		this.surfaces.elevator = this.surfaces.aileron = this.surfaces.rudder = 0;
+		this.surfaces.elevator = this.surfaces.aileron = this.surfaces.rudder = this.surfaces.flap = 0;
 		this._camInit = false;
 		this._specInit = false;
 		for ( const h of this.hinges ) h.mesh.rotation.set( 0, 0, 0 );

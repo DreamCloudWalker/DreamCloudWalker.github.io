@@ -307,6 +307,7 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 
 			this.ground.fx = this.fx;
 			this.ground.weapons = this.weapons;
+			this.ground.onEvent = ( kind, text ) => this.showTip( text );
 			try {
 
 				await this.ground.load( ( p, text ) => onProgress( 0.40 + p * 0.02, text ) );
@@ -372,6 +373,9 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 			gunN: byId( 'gunN' ), gunBar: byId( 'gunBar' ), rowGun: byId( 'rowGun' ),
 			mslN: byId( 'mslN' ), mslBar: byId( 'mslBar' ), rowMsl: byId( 'rowMsl' ),
 			hpN: byId( 'hpN' ), hpBar: byId( 'hpBar' ), rowHp: byId( 'rowHp' ),
+			foeN: byId( 'foeN' ), foeBar: byId( 'foeBar' ), rowFoe: byId( 'rowFoe' ),
+			flrN: byId( 'flrN' ), flrBar: byId( 'flrBar' ), rowFlr: byId( 'rowFlr' ),
+			rwr: byId( 'rwr' ),
 			flash: byId( 'hitflash' ),
 			locks: byId( 'locks' ), lockCone: byId( 'lockcone' ), reticle: byId( 'reticle' ),
 		};
@@ -650,6 +654,8 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		const mslMouse = i.rightDown && ! this._rightPrev;
 		this._rightPrev = i.rightDown;
 		f.input.missile = !! ( mslKey || mslMouse );
+		// 干扰弹：C 键，按下沿（一次一组，组内 4 颗）
+		f.input.flare = !! ( i.hit && i.hit( 'KeyC' ) );
 
 		if ( i.hit && i.hit( 'KeyT' ) ) this.toggleDayNight();
 		if ( i.hit && i.hit( 'KeyR' ) ) f.respawn();
@@ -792,6 +798,37 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		} );
 
 		if ( H.flash ) H.flash.style.opacity = f && f.hitFlashT > 0 ? String( Math.min( 1, f.hitFlashT * 3.2 ) ) : '0';
+
+		// 敌人数量（存活 / 总数）：被打掉的车会被击毁、18~30 秒后补一辆新的
+		if ( H.foeN ) {
+
+			const g = this.ground;
+			const alive = g ? g.aliveCount : 0;
+			const total = g ? g.total : 0;
+			const text = g ? alive + '/' + total : '—';
+			if ( H.foeN.textContent !== text ) H.foeN.textContent = text;
+			set( H.foeBar, ( el ) => { el.style.width = ( total ? alive / total : 0 ) * 100 + '%'; } );
+			set( H.rowFoe, ( el ) => el.classList.toggle( 'clear', !! g && alive === 0 ) );
+
+		}
+
+		// 干扰弹余量 + 来袭导弹告警
+		if ( w ) {
+
+			const fl = w.flare;
+			set( H.flrN, ( el ) => { el.textContent = fl.ammo + '/' + fl.max; } );
+			set( H.flrBar, ( el ) => { el.style.width = ( fl.max ? fl.ammo / fl.max : 0 ) * 100 + '%'; } );
+			set( H.rowFlr, ( el ) => el.classList.toggle( 'cool', fl.ammo <= 0 ) );
+
+		}
+
+		if ( H.rwr ) {
+
+			const inc = w ? w.incoming : 0;
+			H.rwr.textContent = inc > 0 ? '导弹来袭 ×' + inc + ' · 按 C 抛干扰弹' : '';
+			H.rwr.style.display = inc > 0 ? 'block' : 'none';
+
+		}
 
 		// 锁定框下的距离读数（红框位置每帧更，文字 10 Hz 就够）
 		if ( w ) {

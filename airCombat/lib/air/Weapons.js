@@ -30,6 +30,17 @@ const _tmpV = new Vector3();
 const _head = new Vector3();
 const _up = new Vector3( 0, 1, 0 );
 const _zAxis = new Vector3( 0, 0, 1 );
+// 干扰弹抛射用的机体系三轴
+const _fwdB = new Vector3();
+const _sideB = new Vector3();
+const _upB = new Vector3();
+// 敌方导引头用的：当前视线方向与候选诱饵方向
+const _losB = new Vector3();
+const _candB = new Vector3();
+
+// 敌方防空导弹：慢、转弯一般、引信近 —— 能被机动甩掉，也能被干扰弹骗走。
+// turn 2.4 rad/s 对 330 m/s 对应转弯半径 ~140 m：不抛诱饵就得靠大过载机动才能甩开。
+const SAM = { speed0: 70, speed1: 330, turn: 2.4, life: 16, prox: 20, dmg: 26 };
 
 // ---------------------------------------------------------------- 曳光弹
 export class TracerRenderer {
@@ -173,6 +184,16 @@ export class Weapons {
 			range: 2600, keepRange: 3000, need: 0.35, grace: 0.45, lost: 0,
 		};
 
+		// 热诱饵（干扰弹）：一次抛 4 颗，1 秒一组；整机只带 30 颗，重生才补满。
+		// 敌方红外弹（sams）会把"离它更近的诱饵"当目标 —— 见 _pickDecoy。
+		this.flare = { max: 30, ammo: 30, bundle: 4, coolTime: 0.85, cool: 0, life: 5.5 };
+		this.flares = [];
+
+		// 敌方防空导弹（GroundForces 调 spawnSAM 发射），独立于玩家的对地导弹
+		this.sams = [];
+		this.samSeq = 0;
+		this._incoming = 0;
+
 		this._buildMissileAssets();
 
 	}
@@ -221,8 +242,14 @@ export class Weapons {
 		if ( this.flight ) this._updateGuns( dt, input );
 		this.camera = camera || this.camera;
 
+		// 重生（R 键或坠毁后自动复活）要把消耗品与来袭弹清干净，否则上一命飞出去的
+		// 导弹会追着新飞机打，干扰弹也不会补满。
+		const alive = !! this.flight && this.flight.alive && this.flight.phase === 'fly';
+		if ( alive && ! this._wasAlive ) this._resetAfterRespawn();
+		this._wasAlive = alive;
+
 		// 弹匣冷却
-		for ( const w of [ this.cannon, this.missile ] ) {
+		for ( const w of [ this.cannon, this.missile, this.flare ] ) {
 
 			if ( w.cool > 0 ) {
 
@@ -230,7 +257,7 @@ export class Weapons {
 				if ( w.cool <= 0 ) {
 
 					w.cool = 0;
-					w.ammo = w.max;
+					if ( w !== this.flare ) w.ammo = w.max;   // 干扰弹不自动补满
 
 				}
 
@@ -238,8 +265,10 @@ export class Weapons {
 
 		}
 
+		this._updateFlares( dt, input );
 		this._updateBullets( dt, camera );
 		this._updateMissiles( dt );
+		this._updateSAMS( dt );
 
 	}
 
@@ -424,6 +453,246 @@ export class Weapons {
 		return best;
 
 	}
+
+	_resetAfterRespawn() {
+
+		this.flare.ammo = this.flare.max;
+		this.flare.cool = 0;
+		this.flares.length = 0;
+		for ( const s of this.sams ) this.scene.remove( s.node );
+		this.sams.length = 0;
+		this._incoming = 0;
+		this.lock.target = null;
+		this.lock.t = 0;
+		this.lock.locked = false;
+
+	}
+
+	// ---------------------------------------------------------------- 热诱饵
+	// 一次抛 4 颗，从机腹两侧弹出：先跟载机同向、随即被阻力拽慢并下落，一路烧着往下掉。
+	// 敌方红外弹会把"离它更近的诱饵"当目标（_pickDecoy），所以机动 + 抛诱饵是能真正规避的。
+	_updateFlares( dt, input ) {
+
+		const f = this.flight;
+		const fl = this.flare;
+
+		if ( f && f.phase === 'fly' && f.alive && input && input.flare && fl.cool <= 0 ) {
+
+			if ( fl.ammo > 0 ) this._releaseFlares();
+			else if ( this.onEvent ) this.onEvent( 'flareEmpty', '干扰弹已耗尽 · 重生后补满' );
+
+		}
+
+		for ( let i = this.flares.length - 1; i >= 0; i -- ) {
+
+			const s = this.flares[ i ];
+			s.life -= dt;
+			if ( s.life <= 0 ) { this.flares.splice( i, 1 ); continue; }
+
+			s.v.y -= 9.8 * dt;
+			s.v.multiplyScalar( Math.exp( - 0.9 * dt ) );   // 阻力：几秒内就从"跟着飞机飞"变成"慢慢落"
+			s.p.addScaledVector( s.v, dt );
+
+			const g = this.ground ? this.ground.groundHeight( s.p.x, s.p.z ) : 0;
+			if ( s.p.y < g + 0.6 ) {
+
+				s.p.y = g + 0.6;
+				s.v.set( s.v.x * 0.3, 0, s.v.z * 0.3 );
+
+			}
+
+			if ( this.fx ) this.fx.flare( s.p, s.v, dt, s.life );
+
+		}
+
+	}
+
+	_releaseFlares() {
+
+		const f = this.flight;
+		const fl = this.flare;
+		fl.ammo = Math.max( 0, fl.ammo - fl.bundle );
+		fl.cool = fl.coolTime;
+
+		_fwdB.set( 0, 0, - 1 ).applyQuaternion( f.orientation );
+		_sideB.set( 1, 0, 0 ).applyQuaternion( f.orientation );
+		_upB.set( 0, 1, 0 ).applyQuaternion( f.orientation );
+
+		for ( let i = 0; i < fl.bundle; i ++ ) {
+
+			const s = i % 2 ? 1 : - 1;
+			const p = new Vector3()
+				.addScaledVector( _sideB, s * ( 0.34 + Math.random() * 0.26 ) )
+				.addScaledVector( _upB, - 0.13 - Math.random() * 0.08 )
+				.addScaledVector( _fwdB, 0.10 + Math.random() * 0.30 )
+				.multiplyScalar( 10 )     // 模型 1 单位 = 10 m
+				.add( f.position );
+
+			// 抛得开一点（横向 ±16~30 m/s、向下 8~16 m/s），否则 4 颗挤成一团白点
+			const v = new Vector3().copy( f.velocity ).multiplyScalar( 0.35 )
+				.addScaledVector( _sideB, s * ( 16 + Math.random() * 14 ) )
+				.addScaledVector( _upB, - 8 - Math.random() * 8 )
+				.addScaledVector( _fwdB, - 4 );
+
+			this.flares.push( { p, v, life: fl.life * ( 0.72 + Math.random() * 0.28 ) } );
+
+		}
+
+		if ( this.sound ) this.sound.flare();
+		if ( this.onEvent ) this.onEvent( 'flare', fl.ammo > 0 ? '释放干扰弹 · 剩 ' + fl.ammo : '干扰弹已耗尽' );
+
+	}
+
+	// 给某发敌方导弹挑诱饵。
+	// 三个条件：① 在导引头的近场里（420 m）；② 与当前视线夹角 < 40°（不在视场外的东西骗不走）；
+	// ③ 不比飞机远太多（1.6× + 60 m 的余量，给"诱饵刚抛出、还没离开飞机"的那一两秒留空间）。
+	// 返回 null 表示继续咬飞机。
+	_pickDecoy( s ) {
+
+		if ( ! this.flares.length ) return null;
+		const f = this.flight;
+		const hasPlane = !! f && f.alive && f.phase === 'fly';
+		const dp = hasPlane ? s.p.distanceTo( f.position ) : Infinity;
+		if ( hasPlane ) _losB.subVectors( f.position, s.p ).normalize();
+
+		let best = null, bestD = Infinity;
+
+		for ( const fl of this.flares ) {
+
+			_candB.subVectors( fl.p, s.p );
+			const d = _candB.length();
+			if ( d > 420 ) continue;
+			if ( d > dp * 1.6 + 60 ) continue;
+			if ( hasPlane ) {
+
+				_candB.multiplyScalar( 1 / Math.max( d, 1e-3 ) );
+				if ( _candB.dot( _losB ) < 0.766 ) continue;   // cos 40°
+
+			}
+
+			if ( d < bestD ) { bestD = d; best = fl; }
+
+		}
+
+		return best;
+
+	}
+
+	// ---------------------------------------------------------------- 敌方防空导弹
+	spawnSAM( from, dir, opts = {} ) {
+
+		const o = Object.assign( {}, SAM, opts );
+		const node = this.makeMissile();
+		node.position.copy( from );
+		this.scene.add( node );
+
+		const s = {
+			node, p: from.clone(),
+			v: new Vector3().copy( dir ).normalize().multiplyScalar( o.speed0 ),
+			speed: o.speed0, speed0: o.speed0, speed1: o.speed1, turn: o.turn, life: o.life,
+			prox: o.prox, dmg: o.dmg, decoy: null, trailAcc: 0, id: ++ this.samSeq,
+		};
+		this.sams.push( s );
+
+		if ( this.fx ) this.fx.muzzleFlash( from, dir, 1.5, [ 2.8, 1.5, 0.5 ] );
+		if ( this.sound ) this.sound.samLaunch( this.camera ? this.camera.position.distanceTo( from ) : 0 );
+
+		return s;
+
+	}
+
+	_updateSAMS( dt ) {
+
+		const f = this.flight;
+		let incoming = 0;
+
+		for ( let i = this.sams.length - 1; i >= 0; i -- ) {
+
+			const s = this.sams[ i ];
+			s.life -= dt;
+			s.speed = Math.min( s.speed1, s.speed + 120 * dt );
+
+			// 诱饵一旦骗走就一直咬到它熄灭：红外导引头不会在诱饵和飞机之间来回犹豫
+			if ( s.decoy && ( s.decoy.life <= 0 || ! this.flares.includes( s.decoy ) ) ) s.decoy = null;
+			if ( ! s.decoy ) s.decoy = this._pickDecoy( s );
+
+			const planeAlive = !! f && f.alive && f.phase === 'fly';
+			const tgt = s.decoy ? s.decoy.p : ( planeAlive ? f.position : null );
+			if ( ! s.decoy && planeAlive ) incoming ++;
+
+			if ( tgt ) {
+
+				_b.subVectors( tgt, s.p );
+				const d = _b.length();
+				_a.copy( s.v ).normalize();
+				_b.multiplyScalar( 1 / Math.max( d, 1e-3 ) );
+				// 少量提前量：咬飞机时偏一点拦截航线，咬诱饵时直冲（诱饵几乎不横向移动）
+				if ( ! s.decoy && planeAlive ) _b.addScaledVector( f.velocity, 0.0012 ).normalize();
+				_a.lerp( _b, Math.min( 1, s.turn * dt ) ).normalize();
+				s.v.copy( _a ).multiplyScalar( s.speed );
+
+			} else {
+
+				s.v.normalize().multiplyScalar( s.speed );
+
+			}
+
+			s.p.addScaledVector( s.v, dt );
+
+			_a.copy( s.v ).normalize();
+			s.node.position.copy( s.p );
+			s.node.quaternion.setFromUnitVectors( _zAxis, _a );
+
+			_tail.copy( s.p ).addScaledVector( _a, - 1.2 );
+			if ( this.fx ) {
+
+				this.fx.rocketExhaust( _tail, _a, dt );
+				s.trailAcc += dt;
+				while ( s.trailAcc > 0.02 ) {
+
+					s.trailAcc -= 0.02;
+					this.fx.missileSmoke( _tail, s.v );
+
+				}
+
+			}
+
+			let boom = false, hitPlane = false;
+			const prox = s.decoy ? 10 : s.prox;
+			if ( tgt && s.p.distanceTo( tgt ) < prox ) {
+
+				boom = true;
+				hitPlane = ! s.decoy;
+
+			}
+
+			if ( ! boom && this.ground && s.p.y <= this.ground.groundHeight( s.p.x, s.p.z ) ) boom = true;
+			if ( ! boom && s.life <= 0 ) boom = true;
+
+			if ( boom ) {
+
+				if ( this.fx ) this.fx.explode( s.p, hitPlane ? 1.4 : 1.1 );
+				if ( this.sound ) this.sound.boom( this.camera ? this.camera.position.distanceTo( s.p ) : 0, 1.2 );
+				if ( hitPlane && f && f.alive && f.phase === 'fly' ) {
+
+					f.hit( s.dmg, s.p );
+					if ( this.onEvent ) this.onEvent( 'samHit', '被防空导弹命中 · 机体 ' + Math.max( 0, Math.ceil( f.hp ) ) );
+
+				}
+
+				this.scene.remove( s.node );
+				this.sams.splice( i, 1 );
+
+			}
+
+		}
+
+		this._incoming = incoming;
+
+	}
+
+	// HUD：正在咬飞机的敌方导弹数（诱饵骗走的不算）
+	get incoming() { return this._incoming; }
 
 	// ---------------------------------------------------------------- 子弹
 	_updateBullets( dt, camera ) {
@@ -616,6 +885,10 @@ export class Weapons {
 		return {
 			gun: { ammo: this.cannon.ammo, max: this.cannon.max, cool: this.cannon.cool, coolTime: this.cannon.coolTime },
 			msl: { ammo: this.missile.ammo, max: this.missile.max, cool: this.missile.cool, coolTime: this.missile.coolTime },
+			flr: { ammo: this.flare.ammo, max: this.flare.max, cool: this.flare.cool, coolTime: this.flare.coolTime },
+			incoming: this._incoming,
+			sams: this.sams.length,
+			flares: this.flares.length,
 		};
 
 	}

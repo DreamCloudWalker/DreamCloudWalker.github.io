@@ -27,7 +27,17 @@
 	#ammo .row.gun i em { background: #f0c368; }
 	#ammo .row.msl i em { background: #e87a5c; }
 	#ammo .row.hp i em { background: #7fd6a0; }
+	#ammo .row.foe i em { background: #e0604c; }
+	#ammo .row.foe.clear span { color: #7fd6a0; }
+	#ammo .row.flr i em { background: #8fd8ec; }
 	#ammo .row.cool span { color: #ffb59a; }
+	/* 来袭导弹告警（RWR）：屏幕上方，红字闪烁，别用 #warn（那是加载错误用的） */
+	#rwr { position: absolute; left: 50%; top: 6%; transform: translateX(-50%); z-index: 12; display: none;
+		padding: 5px 14px; border-radius: 6px; background: rgba(60, 8, 4, 0.55);
+		border: 1px solid rgba(255, 90, 60, 0.55); color: #ffb4a4;
+		font: 600 13px/1.3 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.14em;
+		text-shadow: 0 0 12px rgba(255, 70, 40, 0.7); animation: rwrblink .55s infinite alternate; pointer-events: none; }
+	@keyframes rwrblink { from { opacity: .45; } to { opacity: 1; } }
 	#hitflash { position: absolute; inset: 0; z-index: 11; pointer-events: none; opacity: 0;
 		box-shadow: inset 0 0 160px 40px rgba(255, 60, 30, 0.65); transition: opacity .12s ease; }
 	/* 机炮准星：跟随真实炮线（由 AirApp 每帧写 transform），不再写死屏幕正中 */
@@ -92,15 +102,18 @@
 <div id="locks"></div>
 <div id="reticle"><i></i></div>
 <div id="warn"></div>
+<div id="rwr"></div>
 <div id="hitflash"></div>
 <div id="keys" class="hud">
 	<div><b>W/S</b> 俯仰　<b>A/D</b> 滚转　<b>Q/E</b> 偏航　<b>Shift</b> 加速　<b>F</b> 弹射　<b>R</b> 重生　<b>T</b> 昼夜</div>
-	<div class="sub"><b>空格 / 左键</b> 机炮（按住连射，打空 200 发冷却 6 s）　<b>K / 右键</b> 导弹（4 枚打空冷却 12 s）　<b>机头对准敌人自动锁定</b>（红框，导弹追踪锁定目标）　弹药无限</div>
+	<div class="sub"><b>空格 / 左键</b> 机炮（按住连射，打空 200 发冷却 6 s）　<b>K / 右键</b> 导弹（4 枚打空冷却 12 s）　<b>C</b> 干扰弹（抛热诱饵躲防空导弹）　<b>机头对准敌人自动锁定</b>（红框，导弹追踪锁定目标）</div>
 </div>
 <div id="ammo" class="hud">
 	<div class="row gun" id="rowGun"><b>机炮</b><span id="gunN">200</span><i><em id="gunBar"></em></i></div>
 	<div class="row msl" id="rowMsl"><b>导弹</b><span id="mslN">4</span><i><em id="mslBar"></em></i></div>
+	<div class="row flr" id="rowFlr"><b>干扰弹</b><span id="flrN">30</span><i><em id="flrBar"></em></i></div>
 	<div class="row hp" id="rowHp"><b>机体</b><span id="hpN">100</span><i><em id="hpBar"></em></i></div>
+	<div class="row foe" id="rowFoe"><b>敌人</b><span id="foeN">12/12</span><i><em id="foeBar"></em></i></div>
 </div>
 <div id="loader">
 	<h1>空战模拟 · WEBGPU</h1>

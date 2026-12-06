@@ -32,10 +32,10 @@ const _axisX = new Vector3( 1, 0, 0 );
 // 现在的取向是"打不准但弹幕密"：点射更长、射速更快、散布更大，并且每次点射带一个随机瞄准误差、
 // 提前量用的是带误差的陈旧速度估计（leadErr）。这样弹幕会围着飞机走，而不是发发咬住。
 export const TYPES = [
-	{ id: 'type87_aw', label: '87式自行高炮', perType: 3, hp: 50, aa: { interval: 0.055, burst: 9, reload: [ 1.3, 2.2 ], spread: 0.019, dmg: 0.24, aimErr: 0.018, leadErr: 0.28 } },
-	{ id: 'type89', label: '89式步兵战车', perType: 3, hp: 55, aa: { interval: 0.062, burst: 8, reload: [ 1.8, 2.8 ], spread: 0.022, dmg: 0.21, aimErr: 0.018, leadErr: 0.28 } },
-	{ id: 'hayate_ifv', label: '疾风IFV', perType: 3, hp: 48, aa: { interval: 0.050, burst: 10, reload: [ 1.5, 2.5 ], spread: 0.020, dmg: 0.20, aimErr: 0.018, leadErr: 0.28 } },
-	{ id: 'raiju_ifv', label: '雷兽IFV', perType: 3, hp: 60, aa: { interval: 0.058, burst: 9, reload: [ 1.6, 2.6 ], spread: 0.019, dmg: 0.23, aimErr: 0.018, leadErr: 0.28 } },
+	{ id: 'type87_aw', label: '87式自行高炮', perType: 3, hp: 50, aa: { interval: 0.055, burst: 9, reload: [ 1.3, 2.2 ], spread: 0.019, dmg: 0.24, aimErr: 0.018, leadErr: 0.28 }, sam: { range: 2700, cool: [ 40, 70 ], dmg: 30 } },
+	{ id: 'type89', label: '89式步兵战车', perType: 3, hp: 55, aa: { interval: 0.062, burst: 8, reload: [ 1.8, 2.8 ], spread: 0.022, dmg: 0.21, aimErr: 0.018, leadErr: 0.28 }, sam: null },
+	{ id: 'hayate_ifv', label: '疾风IFV', perType: 3, hp: 48, aa: { interval: 0.050, burst: 10, reload: [ 1.5, 2.5 ], spread: 0.020, dmg: 0.20, aimErr: 0.018, leadErr: 0.28 }, sam: null },
+	{ id: 'raiju_ifv', label: '雷兽IFV', perType: 3, hp: 60, aa: { interval: 0.058, burst: 9, reload: [ 1.6, 2.6 ], spread: 0.019, dmg: 0.23, aimErr: 0.018, leadErr: 0.28 }, sam: { range: 2700, cool: [ 70, 110 ], dmg: 30 } },
 ];
 
 const AA_RANGE = 1500;        // 高机有效射程（米）
@@ -43,6 +43,10 @@ const AA_MIN_RANGE = 70;      // 太近来不及开火
 const AA_MUZZLE = 780;        // 弹速 m/s
 const TURRET_RATE = 1.5;      // 炮塔转速 rad/s
 const GUN_RATE = 1.1;         // 火炮俯仰速率 rad/s
+
+// 敌人刷新：被击毁的车 18~30 秒后在原阵地补一辆新的（残骸冒烟 9 秒，之后一段时间空地）。
+// 用户要求"敌人也会刷新"——不刷新的话打完 12 辆岛就空了，弹幕也停了。
+const RESPAWN = [ 18, 30 ];
 
 // 确定性随机（mulberry32）：同一个种子每次摆位一致，方便回归对比
 function rng( seed ) {
@@ -76,6 +80,7 @@ export class GroundForces {
 		this.group.name = 'GroundForces';
 		scene.add( this.group );
 		this.loaded = false;
+		this.onEvent = null;      // ( kind, text ) —— 由 AirApp 挂上（增援/导弹来袭提示）
 
 	}
 
@@ -301,6 +306,9 @@ export class GroundForces {
 			burst: 0, fireT: 0, reload: rand() * 2.0,
 			// 瞄准用的"陈旧速度估计"与点射级瞄准误差（见 _aim）
 			estVel: new Vector3(), estT: 0, errYaw: 0, errElev: 0, aimDist: 0, shots: 0,
+			// 防空导弹：首发冷却随机错开，避免 6 辆车同时齐射
+			samT: ( t.sam ? t.sam.cool[ 0 ] * ( 0.25 + rand() * 0.9 ) : 0 ),
+			reborn: 0,
 			burn: 0, hitFlash: 0,
 			matHull: new Matrix4(), matTurret: new Matrix4(), matGun: new Matrix4(),
 			muzzle: new Vector3(),
@@ -405,13 +413,51 @@ export class GroundForces {
 
 		for ( const v of this.vehicles ) {
 
-			if ( v.alive && target ) this._aim( v, target, flight.velocity, dt );
+			if ( v.alive ) {
+
+				if ( target ) this._aim( v, target, flight.velocity, dt );
+				if ( v.burn > 0 ) this._burn( v, dt );
+
+			} else {
+
+				// 残骸先冒 9 秒黑烟，之后推迟到 18~30 秒再补一辆新的
+				if ( v.burn > 0 ) this._burn( v, dt );
+				v.reborn -= dt;
+				if ( v.reborn <= 0 ) this._revive( v );
+
+			}
+
 			this._composeVehicle( v );
-			if ( v.burn > 0 ) this._burn( v, dt );
 
 		}
 
 		this._writeInstances();
+
+	}
+
+	// 被击毁的车到点在原阵地补一辆（用户要求"敌人也会刷新"）。留在原地是为了让玩家
+	// 可以回头再打同一个阵地，而不是岛上一半都空掉。
+	_revive( v ) {
+
+		v.alive = true;
+		v.hp = v.maxHp;
+		v.burn = 0;
+		v.burst = 0;
+		v.reload = 1.0 + Math.random() * 2.0;
+		v.errYaw = 0;
+		v.errElev = 0;
+		v.estVel.set( 0, 0, 0 );
+		v.estT = 0;
+		v.samT = v.type.sam ? v.type.sam.cool[ 0 ] * ( 0.3 + Math.random() * 0.8 ) : 0;
+		if ( this.fx ) {
+
+			// 一点动静，否则车是"凭空变出来的"
+			_vA.copy( v.pos ).setY( v.pos.y + 1.2 );
+			this.fx.impact( _vA, 'ground' );
+
+		}
+
+		if ( this.onEvent ) this.onEvent( 'reinforce', '敌军增援 · 剩余 ' + this.aliveCount + '/' + this.total );
 
 	}
 
@@ -495,6 +541,40 @@ export class GroundForces {
 
 		}
 
+		// 防空导弹：这一型有 sam、目标在射程内、炮塔大致对着飞机才打（不要求精确对准 ——
+		// 导弹是发射后不管的）。空中同时最多 2 发：6 个发射车各自 24~78 秒冷却，
+		// 观感是"偶尔来一发"，而不是被导弹雨淹没。
+		if ( v.type.sam ) {
+
+			v.samT -= dt;
+			const s = v.type.sam;
+			const airborne = this.weapons ? this.weapons.sams.length : 0;
+			if ( v.samT <= 0 && airborne < 2 && dist < s.range && Math.abs( wrapPi( wantYaw - v.turretYaw ) ) < 0.45 ) {
+
+				v.samT = s.cool[ 0 ] + Math.random() * ( s.cool[ 1 ] - s.cool[ 0 ] );
+				this._launchSAM( v, target, s );
+
+			}
+
+		}
+
+	}
+
+	_launchSAM( v, target, s ) {
+
+		if ( ! this.weapons ) return;
+		// 弹从炮塔顶部出（发射架），初速朝目标方向
+		_vA.set( 0, 0, 1 ).transformDirection( v.matTurret );
+		_vB.set( target.x - v.pos.x, target.y - ( v.pos.y + 3.0 ), target.z - v.pos.z ).normalize();
+		// 竖直分量压低一点：先窜起来再拐向飞机，看起来像防空导弹而不是平射
+		_vB.y += 0.45;
+		_vB.normalize();
+
+		const from = new Vector3( v.pos.x, v.pos.y + 3.2, v.pos.z ).addScaledVector( _vA, 1.2 );
+		this.weapons.spawnSAM( from, _vB, { dmg: s.dmg } );
+
+		if ( this.onEvent ) this.onEvent( 'samLaunch', v.label + ' 发射防空导弹 · 按 C 抛干扰弹' );
+
 	}
 
 	_shoot( v, spread, dmg ) {
@@ -577,12 +657,16 @@ export class GroundForces {
 
 		v.alive = false;
 		v.burn = 9.0;
+		v.burst = 0;
+		v.reborn = RESPAWN[ 0 ] + Math.random() * ( RESPAWN[ 1 ] - RESPAWN[ 0 ] );
 		if ( this.fx ) {
 
 			const p = pos && pos.lengthSq() > 0 ? pos : _vA.copy( v.pos ).setY( v.pos.y + 1.2 );
 			this.fx.explode( p, 1.45 );
 
 		}
+
+		if ( this.onEvent ) this.onEvent( 'kill', '击毁 ' + v.label + ' · 剩余 ' + this.aliveCount + '/' + this.total );
 
 	}
 
@@ -595,6 +679,7 @@ export class GroundForces {
 
 	// HUD / 调试
 	get aliveCount() { return this.vehicles.filter( ( v ) => v.alive ).length; }
+	get total() { return this.vehicles.length; }
 
 }
 

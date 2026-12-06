@@ -237,6 +237,56 @@ export class Sound {
 
 	}
 
+	// ---------------------------------------------------------------- 干扰弹
+	// 抛射药"噗"的一声：短噪声带通 + 一点低频 —— 比机炮闷、比爆炸短。
+	flare() {
+
+		if ( ! this._rate( 'flare', 0.2 ) ) return;
+		const ctx = this._ensure();
+		if ( ! ctx ) return;
+		const t = ctx.currentTime;
+
+		const src = this._noiseVoice( 0.22 );
+		const bp = ctx.createBiquadFilter();
+		bp.type = 'bandpass';
+		bp.frequency.setValueAtTime( 1400, t );
+		bp.frequency.exponentialRampToValueAtTime( 420, t + 0.2 );
+		bp.Q.value = 0.9;
+		const g = ctx.createGain();
+		g.gain.setValueAtTime( 0.0001, t );
+		g.gain.exponentialRampToValueAtTime( 0.26, t + 0.01 );
+		g.gain.exponentialRampToValueAtTime( 0.0001, t + 0.2 );
+		src.connect( bp ).connect( g ).connect( this.master );
+		this._start( src, t );
+
+	}
+
+	// ---------------------------------------------------------------- 敌方防空导弹
+	// 比玩家导弹更远更闷（按距离衰减），听感上"从地面窜上来"。
+	samLaunch( dist = 0 ) {
+
+		if ( dist > 4000 ) return;
+		if ( ! this._rate( 'sam', 0.12 ) ) return;
+		const ctx = this._ensure();
+		if ( ! ctx ) return;
+		const t = ctx.currentTime;
+		const a = atten( dist * 0.6 );
+
+		const src = this._noiseVoice( 0.9 );
+		const bp = ctx.createBiquadFilter();
+		bp.type = 'bandpass';
+		bp.Q.value = 0.7;
+		bp.frequency.setValueAtTime( 180, t );
+		bp.frequency.exponentialRampToValueAtTime( 1500, t + 0.7 );
+		const g = ctx.createGain();
+		g.gain.setValueAtTime( 0.0001, t );
+		g.gain.exponentialRampToValueAtTime( 0.30 * a, t + 0.08 );
+		g.gain.exponentialRampToValueAtTime( 0.0001, t + 0.85 );
+		src.connect( bp ).connect( g ).connect( this.master );
+		this._start( src, t );
+
+	}
+
 	// ---------------------------------------------------------------- 爆炸
 	// 低频"轰" + 长尾噪声。power 控规模（坠机 1.15、导弹 1.5、战车 1.45）。
 	boom( dist = 0, power = 1 ) {
