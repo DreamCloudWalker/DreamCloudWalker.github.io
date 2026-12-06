@@ -457,6 +457,25 @@ export class Parachute {
 // ---------------------------------------------------------------- 总成
 export class FX {
 
+	// 音频层是可选依赖，而且是最容易"版本对不上"的一层（浏览器缓存了旧 Sound.js 时
+	// 方法会短暂缺失）。这里统一走一个安全派发：方法不存在就静默降级成没声音。
+	// 绝对不能让它抛 —— 调用点在 rAF 主循环里，抛一次整帧就断，画面会永久卡死。
+	_sfx( name, ...args ) {
+
+		const s = this.sound;
+		if ( ! s ) return;
+		const fn = s[ name ];
+		if ( typeof fn === 'function' ) return fn.apply( s, args );
+		if ( ! s.__missing ) s.__missing = new Set();
+		if ( ! s.__missing.has( name ) ) {
+
+			s.__missing.add( name );
+			console.warn( `[air] Sound.${name}() 不存在，已降级为静音（多半是浏览器缓存了旧版 Sound.js，硬刷新即可）` );
+
+		}
+
+	}
+
 	constructor( { scene, sound = null } ) {
 
 		this.scene = scene;
@@ -589,7 +608,7 @@ export class FX {
 		this.boomPos.copy( pos );
 		this.boomT = 0;
 		this.fireball.spawn( pos, scale );
-		if ( this.sound ) this.sound.boom( this._cam.distanceTo( pos ), scale );
+		this._sfx( 'boom', this._cam.distanceTo( pos ), scale );
 
 		// 火星：向四周抛射
 		for ( let i = 0; i < 90; i ++ ) {
@@ -683,7 +702,7 @@ export class FX {
 	// 弹着：金属火星 / 地面尘土 / 水面水柱
 	impact( pos, kind = 'metal' ) {
 
-		if ( this.sound ) this.sound.hit( this._cam.distanceTo( pos ), kind );
+		this._sfx( 'hit', this._cam.distanceTo( pos ), kind );
 
 		if ( kind === 'water' ) {
 

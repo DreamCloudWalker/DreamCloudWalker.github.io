@@ -156,6 +156,25 @@ export class TracerRenderer {
 // ---------------------------------------------------------------- 武器总成
 export class Weapons {
 
+	// 音频层是可选依赖，而且是最容易"版本对不上"的一层（浏览器缓存了旧 Sound.js 时
+	// 方法会短暂缺失）。这里统一走一个安全派发：方法不存在就静默降级成没声音。
+	// 绝对不能让它抛 —— 调用点在 rAF 主循环里，抛一次整帧就断，画面会永久卡死。
+	_sfx( name, ...args ) {
+
+		const s = this.sound;
+		if ( ! s ) return;
+		const fn = s[ name ];
+		if ( typeof fn === 'function' ) return fn.apply( s, args );
+		if ( ! s.__missing ) s.__missing = new Set();
+		if ( ! s.__missing.has( name ) ) {
+
+			s.__missing.add( name );
+			console.warn( `[air] Sound.${name}() 不存在，已降级为静音（多半是浏览器缓存了旧版 Sound.js，硬刷新即可）` );
+
+		}
+
+	}
+
 	constructor( { scene, fx, flight, sound = null } ) {
 
 		this.scene = scene;
@@ -405,7 +424,7 @@ export class Weapons {
 		} );
 
 		if ( this.fx ) this.fx.muzzleFlash( _a, dir, 1.35, [ 3.2, 2.2, 0.9 ] );
-		if ( this.sound ) this.sound.cannon( 0 );
+		this._sfx( 'cannon', 0 );
 
 	}
 
@@ -429,7 +448,7 @@ export class Weapons {
 		this.missiles.push( m );
 
 		if ( this.fx ) this.fx.muzzleFlash( p, dir, 1.6, [ 3.0, 1.7, 0.55 ] );
-		if ( this.sound ) this.sound.missileLaunch();
+		this._sfx( 'missileLaunch' );
 		if ( this.onEvent ) this.onEvent( 'launch', '导弹发射' );
 
 	}
@@ -538,7 +557,7 @@ export class Weapons {
 
 		}
 
-		if ( this.sound ) this.sound.flare();
+		this._sfx( 'flare' );
 		if ( this.onEvent ) this.onEvent( 'flare', fl.ammo > 0 ? '释放干扰弹 · 剩 ' + fl.ammo : '干扰弹已耗尽' );
 
 	}
@@ -595,7 +614,7 @@ export class Weapons {
 		this.sams.push( s );
 
 		if ( this.fx ) this.fx.muzzleFlash( from, dir, 1.5, [ 2.8, 1.5, 0.5 ] );
-		if ( this.sound ) this.sound.samLaunch( this.camera ? this.camera.position.distanceTo( from ) : 0 );
+		this._sfx( 'samLaunch', this.camera ? this.camera.position.distanceTo( from ) : 0 );
 
 		return s;
 
@@ -672,7 +691,7 @@ export class Weapons {
 			if ( boom ) {
 
 				if ( this.fx ) this.fx.explode( s.p, hitPlane ? 1.4 : 1.1 );
-				if ( this.sound ) this.sound.boom( this.camera ? this.camera.position.distanceTo( s.p ) : 0, 1.2 );
+				this._sfx( 'boom', this.camera ? this.camera.position.distanceTo( s.p ) : 0, 1.2 );
 				if ( hitPlane && f && f.alive && f.phase === 'fly' ) {
 
 					f.hit( s.dmg, s.p );
@@ -806,7 +825,7 @@ export class Weapons {
 			p: from.clone(), v: new Vector3().copy( dir ).multiplyScalar( speed ), life: fuse, dmg,
 			owner: 'aa', len, width: 0.6, rgb,
 		} );
-		if ( this.sound ) this.sound.aaShot( this.camera ? this.camera.position.distanceTo( from ) : 0 );
+		this._sfx( 'aaShot', this.camera ? this.camera.position.distanceTo( from ) : 0 );
 
 	}
 
