@@ -406,6 +406,77 @@ export class Sound {
 
 	}
 
+	// ---------------------------------------------------------------- 音爆（突破 Mach 1）
+	// 声学上是典型的 N 波：先一记尖锐的爆裂（前激波），隔 ~80 ms 一声低沉轰鸣（后激波），
+	// 再拖一条开阔天空的混响尾音。听者就在机上，按距离衰减没意义，所以强度只由 mach 决定。
+	// 飞行层已有滞回防连发，这里再用 _rate 兜一道底（浏览器缓存旧版 Flight 时也能限流）。
+	sonicBoom( mach = 1.0 ) {
+
+		if ( ! this._rate( 'boomSonic', 0.5 ) ) return;
+		const ctx = this._ensure();
+		if ( ! ctx ) return;
+		const t = ctx.currentTime;
+		// 刚过 Mach 1 最猛，之后保持超音速时力度收敛到 ~0.7，别一直轰轰响
+		const p = Math.min( 1.15, Math.max( 0.65, 0.65 + ( mach - 1 ) * 0.9 ) );
+
+		// 所有层汇到一条总线，统一进混响（开阔高空）与 master
+		const bus = ctx.createGain();
+		bus.gain.value = 1;
+		bus.connect( this.master );
+		if ( this.verbIn ) {
+
+			const send = ctx.createGain();
+			send.gain.value = 0.7;
+			bus.connect( send ).connect( this.verbIn );
+
+		}
+
+		// 1. 前激波：高频噪声脆响，极短，一记"啪"
+		const crack = this._noiseVoice( 0.12 );
+		const hp = ctx.createBiquadFilter();
+		hp.type = 'highpass';
+		hp.frequency.value = 1300;
+		const cg = ctx.createGain();
+		cg.gain.setValueAtTime( 0.0001, t );
+		cg.gain.exponentialRampToValueAtTime( 0.62 * p, t + 0.004 );
+		cg.gain.exponentialRampToValueAtTime( 0.0001, t + 0.11 );
+		crack.connect( hp ).connect( cg ).connect( bus );
+		this._start( crack, t );
+
+		// 2. 后激波（t + 0.08）：低频噪声低通从 2.4 kHz 扫到 90 Hz，是"轰"的主体
+		const t2 = t + 0.08;
+		const rumble = this._noiseVoice( 0.9 );
+		const lp = ctx.createBiquadFilter();
+		lp.type = 'lowpass';
+		lp.Q.value = 0.8;
+		lp.frequency.setValueAtTime( 2400, t2 );
+		lp.frequency.exponentialRampToValueAtTime( 90, t2 + 0.75 );
+		const rg = ctx.createGain();
+		rg.gain.setValueAtTime( 0.0001, t2 );
+		rg.gain.exponentialRampToValueAtTime( 0.72 * p, t2 + 0.02 );
+		rg.gain.exponentialRampToValueAtTime( 0.0001, t2 + 0.85 );
+		rumble.connect( lp ).connect( rg ).connect( bus );
+		this._start( rumble, t2 );
+
+		// 3. 次声 + 低音谐波：胸口那一下（sine 74→26 Hz）+ 小喇叭也能听见的三角波（148→52 Hz）
+		for ( const [ type, f0, f1, amp, len ] of [ [ 'sine', 74, 26, 0.8, 0.8 ], [ 'triangle', 148, 52, 0.3, 0.55 ] ] ) {
+		
+			const osc = ctx.createOscillator();
+			osc.type = type;
+			osc.frequency.setValueAtTime( f0, t2 );
+			osc.frequency.exponentialRampToValueAtTime( f1, t2 + len * 0.8 );
+			const og = ctx.createGain();
+			og.gain.setValueAtTime( 0.0001, t2 );
+			og.gain.exponentialRampToValueAtTime( amp * p, t2 + 0.015 );
+			og.gain.exponentialRampToValueAtTime( 0.0001, t2 + len );
+			osc.connect( og ).connect( bus );
+			osc.start( t2 );
+			osc.stop( t2 + len + 0.02 );
+
+		}
+
+	}
+
 	// ---------------------------------------------------------------- 弹着
 	// kind: 'metal'（打装甲）/ 'ground'（打土石）/ 'water'（打水面）
 	hit( dist = 0, kind = 'ground' ) {

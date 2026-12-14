@@ -19,8 +19,14 @@ import { loadTexture } from './Assets.js';
 // ---------------------------------------------------------------- 可调参数
 export const FLIGHT = {
 	scale: 10.0,          // 模型单位 → 米（1 单位 = 10 m，机长约 21 m）
-	speed: 118.0,         // 巡航速度 m/s
-	boost: 1.9,           // 按住 Shift
+	speed: 118.0,         // 巡航速度 m/s（≈ Mach 0.35）
+	// 加力：按住 Shift 时速度平滑趋近的目标值。原来是瞬时 ×1.9 = 224 m/s，连音速边都摸不到；
+	// 现在目标 ≈ Mach 1.15，配合加速时间常数，有一个明确的"穿过 Mach 1"的瞬间可供触发音爆。
+	boostSpeed: 392.0,    // 加力目标速度 m/s ≈ 1411 km/h ≈ Mach 1.15
+	accelTime: 1.1,       // 加速时间常数 τ（秒）：按住约 1.8 s 突破音速，3~4 s 逼近目标
+	decelTime: 0.9,       // 松开加力后回落到巡航的时间常数 τ（秒）
+	soundSpeed: 340.0,    // 音速 m/s（海平面 15 °C，约 1225 km/h）—— Mach 1 判定线
+	boomReset: 0.96,      // 滞回：马赫数回落到 0.96 以下才允许下一次音爆（防阈值附近抖动连发）
 	rollRate: 2.3,        // rad/s
 	pitchRate: 1.0,
 	yawRate: 0.42,
@@ -84,6 +90,10 @@ export class Flight {
 		this.orientation = new Quaternion();
 		this.speed = FLIGHT.speed;
 		this.velocity = new Vector3();
+		// 音爆状态：mach 供 HUD 显示；supersonic 是"当前是否已越过 Mach 1"的锁存，
+		// 只在上升沿触发一次音爆（配合 FLIGHT.boomReset 的回落滞回，防止阈值附近连发）。
+		this.mach = this.speed / FLIGHT.soundSpeed;
+		this.supersonic = false;
 		this.alive = true;
 		this.crashes = 0;
 		this.crashT = 0;
@@ -126,8 +136,9 @@ export class Flight {
 		this.crashEjT = - 99;
 
 		// 外部回调（由 AirApp 挂上）
-		this.onExplode = null;    // ( pos, scale )
+		this.onExplode = null;    // ( pos, scale, power )
 		this.onEvent = null;      // ( kind, text )
+		this.onSonicBoom = null;  // ( pos, fwd, mach ) —— 速度上穿 Mach 1 的那一帧触发一次
 
 	}
 
@@ -312,9 +323,28 @@ export class Flight {
 
 		// 前进
 		_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
-		this.speed = F.speed * ( input.boost ? F.boost : 1 );
+		// 速度平滑趋近目标（不再瞬时切换）：加力时约 1.8 s 穿过 Mach 1，松开则回落到巡航。
+		// 用指数趋近而不是线性，帧率无关；τ 即时间常数，约 3τ 逼近目标 95%。
+		const targetSpeed = input.boost ? F.boostSpeed : F.speed;
+		const tau = input.boost ? F.accelTime : F.decelTime;
+		this.speed += ( targetSpeed - this.speed ) * ( 1 - Math.exp( - dt / tau ) );
 		this.velocity.copy( _fwd ).multiplyScalar( this.speed );
 		this.position.addScaledVector( this.velocity, dt );
+
+		// ---- 音爆：速度上穿 Mach 1 的那一帧触发一次 ----
+		// 只在正常飞行且存活时判定；弹射/坠毁阶段速度会失控，不该再放音爆。
+		this.mach = this.speed / F.soundSpeed;
+		if ( ! this.supersonic && this.speed >= F.soundSpeed ) {
+		
+			this.supersonic = true;
+			if ( this.onSonicBoom ) this.onSonicBoom( this.position, _fwd, this.mach );
+
+		} else if ( this.supersonic && this.speed < F.soundSpeed * F.boomReset ) {
+		
+			// 滞回：必须明显回落到亚音速才解锁，避免巡航速度在阈值附近抖动时连发。
+			this.supersonic = false;
+
+		}
 
 		this.applyTransform();
 		this.updateSurfaces( dt );
@@ -412,6 +442,7 @@ export class Flight {
 		return {
 			alt: p.y,
 			kmh: flying ? this.speed * 3.6 : 0,
+			mach: flying ? this.mach : 0,
 			dist: Math.hypot( p.x, p.z ),
 			phase: this.phase,
 		};
@@ -758,6 +789,10 @@ export class Flight {
 		this.phase = 'fly';
 		this.hp = this.maxHp;
 		this.hitFlashT = 0;
+		// 音爆状态一并复位：否则上一架飞机超音速坠毁后，重生加速时会因锁存未清而不响。
+		this.speed = FLIGHT.speed;
+		this.mach = this.speed / FLIGHT.soundSpeed;
+		this.supersonic = false;
 		this.planeCrashed = false;
 		this.chuteOpen = false;
 		this.ejT = 0;

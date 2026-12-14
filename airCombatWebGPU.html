@@ -105,7 +105,7 @@
 <div id="rwr"></div>
 <div id="hitflash"></div>
 <div id="keys" class="hud">
-	<div><b>W/S</b> 俯仰　<b>A/D</b> 滚转　<b>Q/E</b> 偏航　<b>Shift</b> 加速　<b>F</b> 弹射　<b>R</b> 重生　<b>T</b> 昼夜</div>
+	<div><b>W/S</b> 俯仰　<b>A/D</b> 滚转　<b>Q/E</b> 偏航　<b>Shift</b> 加力（持续加速可突破音速，触发音爆）　<b>F</b> 弹射　<b>R</b> 重生　<b>T</b> 昼夜</div>
 	<div class="sub"><b>空格 / 左键</b> 机炮（按住连射，打空 200 发冷却 6 s）　<b>K / 右键</b> 导弹（4 枚打空冷却 12 s）　<b>C</b> 干扰弹（抛热诱饵躲防空导弹）　<b>机头对准敌人自动锁定</b>（红框，导弹追踪锁定目标）</div>
 </div>
 <div id="ammo" class="hud">
@@ -173,7 +173,8 @@ if ( ! navigator.gpu ) {
 			const tel = app.flight && app.flight.telemetry;
 			if ( tel ) {
 				const state = tel.phase === 'chute' ? '开伞缓降' : tel.phase === 'eject' ? '弹射中' : '';
-				telEl.textContent = `高度 ${ tel.alt.toFixed( 0 ) } m　速度 ${ tel.kmh.toFixed( 0 ) } km/h　离岛 ${ ( tel.dist / 1000 ).toFixed( 2 ) } km` + ( state ? `　${ state }` : '' );
+				const mach = tel.phase === 'fly' ? `　MACH ${ tel.mach.toFixed( 2 ) }` : '';
+				telEl.textContent = `高度 ${ tel.alt.toFixed( 0 ) } m　速度 ${ tel.kmh.toFixed( 0 ) } km/h` + mach + `　离岛 ${ ( tel.dist / 1000 ).toFixed( 2 ) } km` + ( state ? `　${ state }` : '' );
 			}
 		}
 		requestAnimationFrame( tick );

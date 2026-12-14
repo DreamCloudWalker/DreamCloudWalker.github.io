@@ -17,6 +17,10 @@ import { loadTexture } from './Assets.js';
 
 const _v = new Vector3();
 const _q = new Quaternion();
+// 音爆凝结云：构造垂直于机头方向的正交基用（偶发事件，不在逐帧热路径上）
+const _right = new Vector3();
+const _up = new Vector3();
+const _worldUp = new Vector3( 0, 1, 0 );
 
 // 爆炸序列帧在主站 texture/ 下，本文件在 airCombat/lib/air/ —— 必须按模块位置解析，
 // 裸相对串会相对 document 解析，站点挂到子路径时会 404（飞机没了/火球没了）。
@@ -501,6 +505,10 @@ export class FX {
 		// 借用 sparks / smoke 会把机炮火星和残骸拖烟挤出去。
 		this.flareCore = new GlowPool( { scene, count: 260, blending: 'additive', label: 'flareCore' } );
 		this.flareSmoke = new GlowPool( { scene, count: 300, blending: 'normal', label: 'flareSmoke', sort: true } );
+		// 音爆凝结云：白色蒸汽环（普通混合 + 排序）+ 一圈薄激波亮环（加法）。
+		// 一次性事件（每次穿音速几十颗），独立池 —— 借用 smoke 会被残骸拖烟挤占。
+		this.sonicCloud = new GlowPool( { scene, count: 140, blending: 'normal', label: 'sonicCloud', sort: true } );
+		this.sonicRing = new GlowPool( { scene, count: 80, blending: 'additive', label: 'sonicRing' } );
 		this.fireball = new Fireball( { scene } );
 		this.chute = new Parachute( { scene } );
 
@@ -562,6 +570,77 @@ export class FX {
 					fade: 1.6,
 					soft: 0.02,
 					drag: 3.0,
+				},
+			);
+
+		}
+
+	}
+
+	// -------------------------------------------------- 音爆（突破 Mach 1）
+	// pos: 触发瞬间机位；fwd: 机头朝向（单位向量）；mach: 当时马赫数。
+	// 视觉对应真实的普朗特-格劳厄特凝结云：跨音速时机身周围空气骤然膨胀降温，
+	// 水汽凝结成一圈白色锥面，随激波向后扩张、迅速消散。这里用两层 billboard 近似：
+	//   1. 蒸汽锥：两圈白色软云沿机头方向排布，径向向外扩张 + 淡出（普通混合，有体积感）；
+	//   2. 激波环：一圈更薄更亮的青白光片，扩张更快（加法混合，HDR 下带 bloom）。
+	sonicBoom( pos, fwd, mach = 1.0 ) {
+
+		this._sfx( 'sonicBoom', mach );
+
+		// 垂直机头的正交基：right ⟂ fwd，up = fwd × right。俯冲时 fwd 接近竖直，
+		// 与 worldUp 的叉积退化，退化就用世界 X 轴兜底（偶发，视觉上无感）。
+		_right.crossVectors( fwd, _worldUp );
+		if ( _right.lengthSq() < 1e-6 ) _right.set( 1, 0, 0 );
+		_right.normalize();
+		_up.crossVectors( _right, fwd ).normalize();
+
+		const s = Math.min( 1.3, Math.max( 0.8, 0.8 + ( mach - 1 ) * 0.8 ) );
+
+		// 1. 蒸汽锥：沿机头前后两圈，每圈 16 片，径向向外 + 略微向后（相对气流）扩张
+		for ( const along of [ 0, - 8 ] ) {
+
+			const cx = pos.x + fwd.x * along, cy = pos.y + fwd.y * along, cz = pos.z + fwd.z * along;
+			for ( let i = 0; i < 16; i ++ ) {
+
+				const a = ( i / 16 ) * Math.PI * 2 + Math.random() * 0.15;
+				const ca = Math.cos( a ), sa = Math.sin( a );
+				const rx = _right.x * ca + _up.x * sa;
+				const ry = _right.y * ca + _up.y * sa;
+				const rz = _right.z * ca + _up.z * sa;
+				const r0 = 4.5 + Math.random() * 1.5;
+				const sp = ( 16 + Math.random() * 8 ) * s;   // 径向膨胀速度
+				this.sonicCloud.emit(
+					[ cx + rx * r0, cy + ry * r0, cz + rz * r0 ],
+					[ rx * sp - fwd.x * 6, ry * sp - fwd.y * 6, rz * sp - fwd.z * 6 ],
+					{
+						life: 0.55 + Math.random() * 0.35,
+						s0: 5.0 * s, s1: 15.0 * s,
+						c0: [ 0.95, 1.0, 1.05 ], c1: [ 0.55, 0.66, 0.78 ],
+						a0: 0.62, fade: 1.5, soft: 0.0, drag: 2.2,
+					},
+				);
+
+			}
+
+		}
+
+		// 2. 激波环：一圈薄亮环，扩张更快、寿命更短，给出"炸开"的瞬时冲击
+		for ( let i = 0; i < 20; i ++ ) {
+
+			const a = ( i / 20 ) * Math.PI * 2;
+			const ca = Math.cos( a ), sa = Math.sin( a );
+			const rx = _right.x * ca + _up.x * sa;
+			const ry = _right.y * ca + _up.y * sa;
+			const rz = _right.z * ca + _up.z * sa;
+			const sp = 48 * s;
+			this.sonicRing.emit(
+				[ pos.x + rx * 4, pos.y + ry * 4, pos.z + rz * 4 ],
+				[ rx * sp, ry * sp, rz * sp ],
+				{
+					life: 0.3 + Math.random() * 0.1,
+					s0: 2.2 * s, s1: 6.0 * s,
+					c0: [ 1.5, 1.9, 2.4 ], c1: [ 0.4, 0.6, 0.95 ],
+					a0: 0.85, fade: 1.1, soft: 0.15, drag: 1.0,
 				},
 			);
 
@@ -979,6 +1058,8 @@ export class FX {
 		this.flakCore.update( dt, camera );
 		this.flareCore.update( dt, camera );
 		this.flareSmoke.update( dt, camera );
+		this.sonicCloud.update( dt, camera );
+		this.sonicRing.update( dt, camera );
 
 	}
 

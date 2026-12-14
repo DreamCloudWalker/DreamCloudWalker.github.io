@@ -295,6 +295,13 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		// 特效接线：坠毁爆炸、弹射各阶段提示
 		this.flight.onExplode = ( pos, scale, power ) => this.fx.explode( pos, scale, power );
 		this.flight.onEvent = ( kind, text ) => this.showTip( text || TIPS[ kind ] || '' );
+		// 音爆：Fx 里生成凝结云 + 激波环，并通过 _sfx 触发 WebAudio 音爆声；屏幕给一条短提示
+		this.flight.onSonicBoom = ( pos, fwd, mach ) => {
+		
+			this.fx.sonicBoom( pos, fwd, mach );
+			this.showTip( `音障突破 · MACH ${ mach.toFixed( 2 ) }` );
+
+		};
 
 		// ---------------------------------------------------------------- 武器
 		await progress( 0.39, '挂载机炮与导弹…' );
