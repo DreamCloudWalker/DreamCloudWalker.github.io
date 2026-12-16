@@ -59,6 +59,30 @@ export const FLIGHT = {
 	riseT: 3.2,           // 座椅升到顶点的时长（秒）→ 初速 = g·riseT
 	chuteHold: 7.0,       // 开伞后停留多久重生（秒）
 	gravity: 9.8,
+	// ---- 减速 / 超机动（X 减速键 + 拉杆/推杆/滚转；空中三连 A/D 桶滚）----
+	brakeSpeed: 55.0,      // 按住减速键（气动刹车）时速度趋近的目标 m/s
+	brakeTime: 0.55,       // 减速时间常数（秒）
+	cobraDur: 2.6,         // 眼镜蛇机动总时长（秒）
+	cobraPitch: 1.92,      // 机头最大上仰角（rad）≈ 110°
+	pendulumDur: 2.8,      // 钟摆机动总时长（秒）
+	pendulumAmp: 0.82,     // 机头俯仰摆幅（rad）≈ ±47°
+	pendulumPeriod: 1.12,  // 摆动周期（秒）
+	fallingDur: 3.0,       // 落叶飘总时长（秒）
+	fallingSink: 17.0,     // 落叶飘下沉速度（m/s）
+	barrelDur: 1.15,       // 桶滚时长（秒）
+	barrelShift: 78.0,     // 桶滚侧向位移（米）
+	// 释放干扰弹时追尾镜头短暂后拉：让机尾后方铺开的弹幕留在画面里飘落
+	flareCamDur: 1.9,
+	flareCamBack: 110.0,
+	flareCamUp: 10.0,
+};
+
+// 机动动作的屏幕提示文案
+const MANEUVER_TIPS = {
+	cobra: '眼镜蛇机动！',
+	pendulum: '钟摆机动！',
+	falling: '落叶飘！',
+	barrel: '快速桶滚规避！',
 };
 
 const _fwd = new Vector3();
@@ -73,6 +97,12 @@ const _axisZ = new Vector3( 0, 0, 1 );
 const _worldUp = new Vector3( 0, 1, 0 );
 const _tmp3 = new Vector3();
 const _probe = new Vector3();
+
+function clampRate( v ) {
+
+	return v < - 1.25 ? - 1.25 : v > 1.25 ? 1.25 : v;
+
+}
 
 export class Flight {
 
@@ -105,13 +135,20 @@ export class Flight {
 		this.hitFlashT = 0;
 
 		// 输入（弧度/秒的角速度目标）与平滑后的当前值
-		this.input = { roll: 0, pitch: 0, yaw: 0, boost: false };
+		this.input = { roll: 0, pitch: 0, yaw: 0, boost: false, brake: false, barrel: 0 };
 		this.rates = { roll: 0, pitch: 0, yaw: 0 };
 		this.surfaces = { elevator: 0, aileron: 0, flap: 0, rudder: 0 };
+		// 当前超机动动作（null 或 { type: 'cobra'|'pendulum'|'falling'|'barrel', ... }）
+		this.maneuver = null;
+		// 游戏结束回放期间冻结自动重生（由 AirApp 控制）
+		this.freezeRespawn = false;
+		// 回放用幽灵机（load 时建，与主机身共享几何/材质）
+		this.ghost = null;
 
 		this._camPos = new Vector3();
 		this._camUp = new Vector3( 0, 1, 0 );
 		this._camInit = false;
+		this.camFlareT = - 1;      // ≥0 表示干扰弹镜头后拉脉冲进行中（秒）
 
 		this.parts = [];
 		this.hinges = [];
@@ -329,6 +366,22 @@ export class Flight {
 		}
 
 		this.group.scale.setScalar( FLIGHT.scale );
+		// 回放用幽灵机：共享同一批几何/材质，但用独立节点 —— 弹射会从原 group 上拆走
+		// 座舱盖/座椅/飞行员，而精彩瞬间回放需要一架完整的飞机。
+		const ghost = this.ghost = new Group();
+		ghost.name = 'su27-replay';
+		for ( const mesh of this.parts ) {
+
+			const g = new Mesh( mesh.geometry, mesh.material );
+			g.position.copy( mesh.position );
+			g.quaternion.copy( mesh.quaternion );
+			ghost.add( g );
+
+		}
+
+		ghost.scale.setScalar( FLIGHT.scale );
+		ghost.visible = false;
+		this.scene.add( ghost );
 		this.applyTransform();
 		return this;
 
@@ -363,29 +416,47 @@ export class Flight {
 		if ( ! this.alive ) {
 
 			this.crashT += dt;
-			if ( this.crashT > 2.2 ) this.respawn();
+			if ( this.crashT > 2.2 && ! this.freezeRespawn ) this.respawn();
 			return;
 
 		}
 
-		// 绕机体轴施加角速度：先本体坐标系，避免万向节锁
-		_q.setFromAxisAngle( _axisZ, this.rates.roll * F.rollRate * dt );
-		this.orientation.multiply( _q ).normalize();
-		_q.setFromAxisAngle( _axisX, this.rates.pitch * F.pitchRate * dt );
-		this.orientation.multiply( _q ).normalize();
-		_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
-		_q.setFromAxisAngle( _axisY, ( this.rates.yaw * F.yawRate + this.leashTurn( _fwd ) ) * dt );
-		this.orientation.multiply( _q ).normalize();
+		const inp = input || this.input;
 
-		// 前进
-		_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
-		// 速度平滑趋近目标（不再瞬时切换）：加力时约 1.8 s 穿过 Mach 1，松开则回落到巡航。
-		// 用指数趋近而不是线性，帧率无关；τ 即时间常数，约 3τ 逼近目标 95%。
-		const targetSpeed = input.boost ? F.boostSpeed : F.speed;
-		const tau = input.boost ? F.accelTime : F.decelTime;
-		this.speed += ( targetSpeed - this.speed ) * ( 1 - Math.exp( - dt / tau ) );
-		this.velocity.copy( _fwd ).multiplyScalar( this.speed );
-		this.position.addScaledVector( this.velocity, dt );
+		// 三连 A/D 触发的快速桶滚（由 AirApp 识别连击后写入 input.barrel：+1 左 / -1 右）
+		if ( inp.barrel && ! this.maneuver ) this.startManeuver( 'barrel', inp.barrel > 0 ? 1 : - 1 );
+
+		if ( this.maneuver ) {
+
+			// 超机动动作期间由动作脚本接管姿态 / 速度 / 位移
+			this._updateManeuver( dt );
+
+		} else {
+
+			// 绕机体轴施加角速度：先本体坐标系，避免万向节锁
+			_q.setFromAxisAngle( _axisZ, this.rates.roll * F.rollRate * dt );
+			this.orientation.multiply( _q ).normalize();
+			_q.setFromAxisAngle( _axisX, this.rates.pitch * F.pitchRate * dt );
+			this.orientation.multiply( _q ).normalize();
+			_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
+			_q.setFromAxisAngle( _axisY, ( this.rates.yaw * F.yawRate + this.leashTurn( _fwd ) ) * dt );
+			this.orientation.multiply( _q ).normalize();
+
+			// 前进
+			_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
+			// 速度平滑趋近目标（不再瞬时切换）：加力时约 1.8 s 穿过 Mach 1，松开则回落到巡航。
+			// 减速键按住时目标降到 brakeSpeed 并用更短的时间常数（气动刹车）。
+			let targetSpeed = F.speed, tau = F.decelTime;
+			if ( inp.boost ) { targetSpeed = F.boostSpeed; tau = F.accelTime; }
+			if ( inp.brake ) { targetSpeed = Math.min( targetSpeed, F.brakeSpeed ); tau = F.brakeTime; }
+			this.speed += ( targetSpeed - this.speed ) * ( 1 - Math.exp( - dt / tau ) );
+			this.velocity.copy( _fwd ).multiplyScalar( this.speed );
+			this.position.addScaledVector( this.velocity, dt );
+
+		}
+
+		// _fwd 始终与当前姿态同步（音爆回调 / 尾焰等都要用）
+		_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation ).normalize();
 
 		// ---- 音爆：速度上穿 Mach 1 的那一帧触发一次 ----
 		// 只在正常飞行且存活时判定；弹射/坠毁阶段速度会失控，不该再放音爆。
@@ -436,6 +507,173 @@ export class Flight {
 				return;
 
 			}
+
+		}
+
+	}
+
+	// ------------------------------------------------------------ 超机动动作
+	// 当前机动类型（'cobra' | 'pendulum' | 'falling' | 'barrel'）或 null
+	get currentManeuver() { return this.maneuver ? this.maneuver.type : null; }
+
+	// 开始一个机动动作。type: 'cobra' | 'pendulum' | 'falling' | 'barrel'；side: +1 左 / -1 右
+	startManeuver( type, side = 1 ) {
+
+		if ( this.phase !== 'fly' || ! this.alive || this.maneuver ) return false;
+		const F = FLIGHT;
+		const m = {
+			type, side, t: 0, dur: 1,
+			baseQ: this.orientation.clone(),
+			speed0: this.speed,
+			prevTheta: 0, prevRoll: 0, prevYaw: 0, prevAng: 0, prevLat: 0,
+		};
+
+		if ( type === 'cobra' ) {
+
+			m.dur = F.cobraDur;
+			m.amp = F.cobraPitch;
+			m.dir = new Vector3( 0, 0, - 1 ).applyQuaternion( this.orientation ).normalize();
+
+		} else if ( type === 'pendulum' ) {
+
+			m.dur = F.pendulumDur;
+			m.amp = F.pendulumAmp;
+
+		} else if ( type === 'falling' ) {
+
+			m.dur = F.fallingDur;
+			m.vel0 = this.velocity.clone();
+
+		} else if ( type === 'barrel' ) {
+
+			m.dur = F.barrelDur;
+			m.shift = F.barrelShift;
+			m.dir = new Vector3( 0, 0, - 1 ).applyQuaternion( this.orientation ).normalize();
+			const right = new Vector3( 1, 0, 0 ).applyQuaternion( this.orientation );
+			right.y = 0;
+			if ( right.lengthSq() < 1e-6 ) right.set( 1, 0, 0 );
+			right.normalize();
+			// side +1 = 左：朝左翼（-X 机体方向）位移
+			m.moveVec = right.multiplyScalar( - side );
+
+		} else return false;
+
+		this.maneuver = m;
+		this.rates.roll = this.rates.pitch = this.rates.yaw = 0;
+		if ( this.onEvent ) this.onEvent( 'maneuver', MANEUVER_TIPS[ type ] || '' );
+		return true;
+
+	}
+
+	// 机动动作每帧脚本：接管姿态、速度与位移，舵面角速度由姿态导数反推（视觉用）
+	_updateManeuver( dt ) {
+
+		const F = FLIGHT;
+		const m = this.maneuver;
+		const safeDt = Math.max( dt, 1e-4 );
+		m.t += dt;
+		const u = Math.min( 1, m.t / m.dur );
+		let theta = 0, roll = 0, yaw = 0, angNow = null;
+
+		if ( m.type === 'cobra' ) {
+
+			// 机头快速上仰到 ~110°、短暂保持后回落；速度矢量仍沿起始方向惯性前冲
+			const up = 0.55, holdEnd = 0.92, down = 0.95;
+			if ( m.t < up ) theta = m.amp * ( 1 - Math.pow( 1 - m.t / up, 3 ) );
+			else if ( m.t < holdEnd ) theta = m.amp;
+			else if ( m.t < holdEnd + down ) {
+
+				const k = ( m.t - holdEnd ) / down;
+				theta = m.amp * ( 1 - k * k * ( 3 - 2 * k ) );
+
+			}
+
+			const low = 26;
+			let speed = low + ( m.speed0 - low ) * Math.exp( - m.t / 0.42 );
+			if ( m.t > holdEnd + down * 0.5 ) {
+
+				const k = Math.min( 1, ( m.t - holdEnd - down * 0.5 ) / Math.max( 0.1, m.dur - holdEnd - down * 0.5 ) );
+				speed += ( F.speed - speed ) * ( k * k * 0.5 );
+
+			}
+
+			this.speed = speed;
+			this.velocity.copy( m.dir ).multiplyScalar( speed );
+			this.position.addScaledVector( this.velocity, dt );
+			this.orientation.copy( m.baseQ ).multiply( _q.setFromAxisAngle( _axisX, theta ) );
+
+		} else if ( m.type === 'pendulum' ) {
+
+			// 机头像钟摆一样上下摆动并持续掉速
+			const env = Math.sin( Math.PI * u );
+			theta = m.amp * env * Math.sin( 2 * Math.PI * m.t / F.pendulumPeriod );
+			const low = 50;
+			this.speed = low + ( m.speed0 - low ) * Math.exp( - m.t / 0.75 );
+			this.orientation.copy( m.baseQ ).multiply( _q.setFromAxisAngle( _axisX, theta ) );
+			_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
+			this.velocity.copy( _fwd ).multiplyScalar( this.speed );
+			this.position.addScaledVector( this.velocity, dt );
+
+		} else if ( m.type === 'falling' ) {
+
+			// 落叶飘：接近失速，机头微抬，绕纵轴左右摇摆并缓慢下沉
+			const env = Math.sin( Math.PI * u );
+			const osc = Math.sin( 2 * Math.PI * m.t / 1.3 );
+			theta = 0.30 * env;
+			roll = m.side * 0.95 * env * osc;
+			yaw = m.side * 0.22 * env * Math.sin( 2 * Math.PI * m.t / 1.3 + 0.9 );
+			const k = Math.exp( - m.t / 0.45 );
+			const sink = F.fallingSink * ( 1 - Math.exp( - m.t / 0.5 ) );
+			_tmp.copy( m.vel0 ).multiplyScalar( k );
+			_tmp.y = _tmp.y * k - sink;
+			this.velocity.copy( _tmp );
+			this.speed = _tmp.length();
+			this.position.addScaledVector( this.velocity, dt );
+			this.orientation.copy( m.baseQ )
+				.multiply( _q.setFromAxisAngle( _axisX, theta ) )
+				.multiply( _q.setFromAxisAngle( _axisZ, roll ) )
+				.multiply( _q.setFromAxisAngle( _axisY, yaw ) );
+
+		} else if ( m.type === 'barrel' ) {
+
+			// 快速桶滚：绕机身纵轴连续两整圈，同时向一侧平移
+			const s = u * u * ( 3 - 2 * u );
+			angNow = m.side * Math.PI * 4 * s;
+			const lat = m.shift * s;
+			const dLat = lat - m.prevLat;
+			m.prevLat = lat;
+			this.orientation.copy( m.baseQ ).multiply( _q.setFromAxisAngle( _axisZ, angNow ) );
+			this.speed = m.speed0;
+			this.position.addScaledVector( m.dir, this.speed * dt ).addScaledVector( m.moveVec, dLat );
+			this.velocity.copy( m.dir ).multiplyScalar( this.speed ).addScaledVector( m.moveVec, dLat / safeDt );
+
+		}
+
+		if ( angNow !== null ) {
+
+			this.rates.roll = clampRate( ( angNow - m.prevAng ) / safeDt / F.rollRate );
+			this.rates.pitch = 0;
+			this.rates.yaw = 0;
+			m.prevAng = angNow;
+
+		} else {
+
+			this.rates.pitch = clampRate( ( theta - m.prevTheta ) / safeDt / F.pitchRate );
+			this.rates.roll = clampRate( ( roll - m.prevRoll ) / safeDt / F.rollRate );
+			this.rates.yaw = clampRate( ( yaw - m.prevYaw ) / safeDt / F.yawRate );
+
+		}
+
+		m.prevTheta = theta;
+		m.prevRoll = roll;
+		m.prevYaw = yaw;
+
+		if ( m.t >= m.dur ) {
+
+			// 动作收尾：姿态精确回到起始基准，避免数值误差累积（桶滚 4π 后本就该回正）
+			this.orientation.copy( m.baseQ ).normalize();
+			this.rates.roll = this.rates.pitch = this.rates.yaw = 0;
+			this.maneuver = null;
 
 		}
 
@@ -512,17 +750,27 @@ export class Flight {
 
 	}
 
+	// 释放干扰弹时调用：追尾镜头短暂后拉，之后自动收回
+	pulseFlareCam() {
+
+		this.camFlareT = 0;
+
+	}
+
 	updateSurfaces( dt ) {
 
 		// 舵面偏角跟操纵输入同步（视觉用，最大 ±FLIGHT.surfaceMax ≈ 35°）
 		const max = FLIGHT.surfaceMax;
 		const k = 1 - Math.exp( - 10 * dt );
-		this.surfaces.elevator += ( - this.rates.pitch * max - this.surfaces.elevator ) * k;
-		this.surfaces.aileron += ( this.rates.roll * max - this.surfaces.aileron ) * k;
-		this.surfaces.rudder += ( - this.rates.yaw * max - this.surfaces.rudder ) * k;
+		const rp = Math.max( - 1, Math.min( 1, this.rates.pitch ) );
+		const rr = Math.max( - 1, Math.min( 1, this.rates.roll ) );
+		const ry = Math.max( - 1, Math.min( 1, this.rates.yaw ) );
+		this.surfaces.elevator += ( - rp * max - this.surfaces.elevator ) * k;
+		this.surfaces.aileron += ( rr * max - this.surfaces.aileron ) * k;
+		this.surfaces.rudder += ( - ry * max - this.surfaces.rudder ) * k;
 		// 襟副翼：苏-27 的内侧襟翼在滚转时也差动参与（flaperon），只是幅度比外侧副翼小。
 		// 只靠翼尖那 1.4 m 的小副翼，桶滚时整片机翼几乎看不出在动。
-		this.surfaces.flap += ( this.rates.roll * max * 0.62 - this.surfaces.flap ) * k;
+		this.surfaces.flap += ( rr * max * 0.62 - this.surfaces.flap ) * k;
 
 		// 真实气动方向（SURFACE_DIR = +1）。舵面偏转是靠"把气流弹开"产生反作用力：
 		// 后缘朝 v 偏，翼面受力为 −v，力传到机尾/机翼再改变姿态。
@@ -593,6 +841,8 @@ export class Flight {
 		if ( ! this.alive ) return;
 		this.alive = false;
 		this.crashT = 0;
+		this.maneuver = null;
+		this.rates.roll = this.rates.pitch = this.rates.yaw = 0;
 		this.group.visible = false;
 		this.crashes ++;
 		if ( this.onExplode ) this.onExplode( this.position, 1.15, 1.6 );   // 火球 1.15，声音按 1.6 的力度
@@ -637,6 +887,8 @@ export class Flight {
 
 		this.phase = 'eject';
 		this.ejT = 0;
+		this.maneuver = null;
+		this.rates.roll = this.rates.pitch = this.rates.yaw = 0;
 		this.planeCrashed = false;
 		this.chuteOpen = false;
 		this.ejRespawn = 0;
@@ -805,7 +1057,7 @@ export class Flight {
 
 			this.ejRespawn += dt;
 			const nearGround = p.y - this._groundAt( p.x, p.z ) < 2.2;
-			if ( this.ejRespawn > F.chuteHold || ( nearGround && this.ejRespawn > 2.5 ) ) this.respawn();
+			if ( ( this.ejRespawn > F.chuteHold || ( nearGround && this.ejRespawn > 2.5 ) ) && ! this.freezeRespawn ) this.respawn();
 
 		}
 
@@ -859,6 +1111,9 @@ export class Flight {
 		this.ejRespawn = 0;
 		this.crashT = 0;
 		this.diveV = 0;
+		this.maneuver = null;
+		this.freezeRespawn = false;
+		if ( this.ghost ) this.ghost.visible = false;
 		this.group.visible = true;
 		this.orientation.identity();
 		this.position.set( 60, FLIGHT.startAlt, 1500 );
@@ -866,6 +1121,7 @@ export class Flight {
 		this.surfaces.elevator = this.surfaces.aileron = this.surfaces.rudder = this.surfaces.flap = 0;
 		this._camInit = false;
 		this._specInit = false;
+		this.camFlareT = - 1;
 		for ( const h of this.hinges ) h.mesh.rotation.set( 0, 0, 0 );
 
 	}
@@ -881,8 +1137,23 @@ export class Flight {
 		}
 
 		const F = FLIGHT;
+		// 干扰弹镜头后拉脉冲：0.23 s 拉出，随后线性收回 → 弹幕在画面里停留约 1.5 s
+		let pulse = 0;
+		if ( this.camFlareT >= 0 ) {
+
+			this.camFlareT += dt;
+			if ( this.camFlareT >= F.flareCamDur ) this.camFlareT = - 1;
+			else {
+
+				const u = this.camFlareT / F.flareCamDur;
+				pulse = u < 0.12 ? u / 0.12 : 1 - ( u - 0.12 ) / 0.88;
+
+			}
+
+		}
+
 		// 机体系的"后上方"偏移
-		_tmp.set( 0, F.camUp, F.camBack ).applyQuaternion( this.orientation );
+		_tmp.set( 0, F.camUp + F.flareCamUp * pulse, F.camBack + F.flareCamBack * pulse ).applyQuaternion( this.orientation );
 		// 稳态滞后补偿：指数平滑在匀速飞行下会长期偏在目标后方 v/k
 		// （118 m/s ÷ 5/s ≈ 24 m），实测相机到机身 50 m 而不是设定的 26 m ——
 		// 飞机只画出一半大。把目标点沿速度方向预推 v/k，滞后被抵消。

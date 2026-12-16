@@ -501,10 +501,10 @@ export class FX {
 		// 空爆的亮核也单独一个池：弹幕加密后 12 辆车的高机枪口焰会把 sparks 池（320）吃到接近满，
 		// 亮核挤不进去就只剩黑烟，看不出"炸开"
 		this.flakCore = new GlowPool( { scene, count: 120, blending: 'additive', label: 'flakCore' } );
-		// 热诱饵：镁光火点（加法）+ 白烟。都是独立池 —— 一次抛 4 颗、每颗烧 5 秒，
+		// 热诱饵：镁光火点（加法）+ 白烟。都是独立池 —— 一次抛 12 枚、每枚烧 6 秒，
 		// 借用 sparks / smoke 会把机炮火星和残骸拖烟挤出去。
-		this.flareCore = new GlowPool( { scene, count: 260, blending: 'additive', label: 'flareCore' } );
-		this.flareSmoke = new GlowPool( { scene, count: 300, blending: 'normal', label: 'flareSmoke', sort: true } );
+		this.flareCore = new GlowPool( { scene, count: 760, blending: 'additive', label: 'flareCore' } );
+		this.flareSmoke = new GlowPool( { scene, count: 700, blending: 'normal', label: 'flareSmoke', sort: true } );
 		// 音爆凝结云：白色蒸汽环（普通混合 + 排序）+ 一圈薄激波亮环（加法）。
 		// 一次性事件（每次穿音速几十颗），独立池 —— 借用 smoke 会被残骸拖烟挤占。
 		this.sonicCloud = new GlowPool( { scene, count: 140, blending: 'normal', label: 'sonicCloud', sort: true } );
@@ -920,7 +920,8 @@ export class FX {
 	flare( pos, vel, dt, life ) {
 
 		const fade = Math.min( 1, Math.max( 0.15, life / 1.4 ) );
-		const n = Math.min( 2, Math.max( 1, Math.round( 42 * dt ) ) );
+		// 一次抛 12 枚：单枚的发光粒子/烟量比过去 4 枚时压低，12 颗连起来才是"一片弹幕"
+		const n = Math.min( 2, Math.max( 1, Math.round( 30 * dt ) ) );
 		for ( let i = 0; i < n; i ++ ) {
 
 			this.flareCore.emit(
@@ -937,7 +938,7 @@ export class FX {
 
 		}
 
-		if ( Math.random() < 26 * dt ) {
+		if ( Math.random() < 16 * dt ) {
 
 			this.flareSmoke.emit(
 				[ pos.x + ( Math.random() - 0.5 ) * 1.2, pos.y, pos.z + ( Math.random() - 0.5 ) * 1.2 ],

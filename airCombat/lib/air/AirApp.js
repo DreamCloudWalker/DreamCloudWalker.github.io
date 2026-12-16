@@ -55,9 +55,12 @@ import { updateCameraVelocity, useStaticVelocity } from '../post/CameraVelocity.
 
 import { Flight, FLIGHT } from './Flight.js';
 import { FX } from './FX.js';
-import { Weapons } from './Weapons.js';
+import { Weapons, APPROACH } from './Weapons.js';
 import { GroundForces } from './GroundForces.js';
 import { Sound } from './Sound.js';
+import { Highlights } from './Highlights.js';
+
+const MANEUVER_HUD = { cobra: '眼镜蛇机动', pendulum: '钟摆机动', falling: '落叶飘', barrel: '快速桶滚 ×2' };
 
 const _up = new Vector3( 0, 1, 0 );
 const _hudV = new Vector3();
@@ -301,6 +304,10 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		await progress( 0.39, '挂载机炮与导弹…' );
 		this.weapons = new Weapons( { scene, fx: this.fx, flight: this.flight, sound: this.sound } );
 		this.weapons.onEvent = ( kind, text ) => this.showTip( text );
+		// 精彩瞬间：规避成功时由 Weapons 回调触发记录；游戏结束后回放
+		this.highlights = new Highlights( { scene, flight: this.flight, weapons: this.weapons, fx: this.fx, camera: this.camera } );
+		this.weapons.onEvade = ( info ) => this.highlights.addEvade( info );
+		this.replayActive = false;
 
 		// ---------------------------------------------------------------- 地面防空
 		await progress( 0.40, '部署岛上战车…' );
@@ -378,6 +385,8 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 			flrN: byId( 'flrN' ), flrBar: byId( 'flrBar' ), rowFlr: byId( 'rowFlr' ),
 			rwr: byId( 'rwr' ),
 			flash: byId( 'hitflash' ),
+			maneuver: byId( 'maneuver' ),
+			replayLabel: byId( 'replayLabel' ),
 			locks: byId( 'locks' ), lockCone: byId( 'lockcone' ), reticle: byId( 'reticle' ),
 		};
 		this._hudT = 0;
@@ -537,11 +546,25 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		G.time.value += dt;
 		this._updateTimeOfDay( dt );
 
-		this.readControls();
-		this.flight.frame( dt, this.flight.input );
-		this.flight.updateCamera( this.camera, dt );
-		if ( this.ground ) this.ground.update( dt, this.flight );
-		if ( this.weapons ) this.weapons.update( dt, this.flight.input, this.camera );
+		this._clock = ( this._clock || 0 ) + dt;
+
+		if ( this.replayActive ) {
+
+			// 游戏结束精彩回放：暂停飞行/武器/地面逻辑，只推进回放镜头与特效
+			this._updateReplay( dt );
+
+		} else {
+
+			this.readControls();
+			this.flight.frame( dt, this.flight.input );
+			this.flight.updateCamera( this.camera, dt );
+			if ( this.ground ) this.ground.update( dt, this.flight );
+			if ( this.weapons ) this.weapons.update( dt, this.flight.input, this.camera );
+			if ( this.highlights ) this.highlights.update( dt );
+			this._checkGameOver( dt );
+
+		}
+
 		this._updateLockHUD();
 		this.fx.update( dt, this.camera );
 		this._updateHUD( dt );
@@ -647,7 +670,12 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		f.input.roll = roll;
 		f.input.pitch = pitch;
 		f.input.yaw = yaw;
+		// 减速键：X（按住气动刹车 + 作为超机动的前置键）
+		const brake = i.down( 'KeyX' );
+		f.input.brake = brake;
 		f.input.boost = i.down( 'ShiftLeft' ) || i.down( 'ShiftRight' );
+		// 三连 A / D（相邻两次间隔 < 0.55 s）→ 快速桶滚两圈 + 侧向位移；减速键按住时不触发
+		f.input.barrel = brake ? 0 : this._readBarrelTaps( i );
 		// 机炮：空格或鼠标左键（鼠标只在指针锁定后开火，避免"点一下锁指针"就顺带打出一串）
 		f.input.cannon = i.down( 'Space' ) || ( i.mouseDown && i.locked );
 		// 导弹：K 键或鼠标右键，取按下沿（一次按键只发射一发）
@@ -655,12 +683,146 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		const mslMouse = i.rightDown && ! this._rightPrev;
 		this._rightPrev = i.rightDown;
 		f.input.missile = !! ( mslKey || mslMouse );
-		// 干扰弹：C 键，按下沿（一次一组，组内 4 颗）
+		// 干扰弹：C 键，按下沿（一次一组 12 枚弹幕）
 		f.input.flare = !! ( i.hit && i.hit( 'KeyC' ) );
+
+		// 减速（X）中配合方向触发超机动：S 眼镜蛇 / W 钟摆 / A、D 落叶飘
+		if ( brake && f.phase === 'fly' && f.alive && ! f.maneuver ) {
+
+			if ( i.hit && i.hit( 'KeyS' ) ) f.startManeuver( 'cobra' );
+			else if ( i.hit && i.hit( 'KeyW' ) ) f.startManeuver( 'pendulum' );
+			else if ( i.hit && i.hit( 'KeyA' ) ) f.startManeuver( 'falling', 1 );
+			else if ( i.hit && i.hit( 'KeyD' ) ) f.startManeuver( 'falling', - 1 );
+
+		}
 
 		if ( i.hit && i.hit( 'KeyT' ) ) this.toggleDayNight();
 		if ( i.hit && i.hit( 'KeyR' ) ) f.respawn();
 		if ( i.hit && i.hit( 'KeyF' ) ) f.eject();
+
+	}
+
+	// 连按检测：同一个键在 0.55 秒内再次按下才累计，连满 3 次返回 +1（A 左）/ -1（D 右）
+	_readBarrelTaps( i ) {
+
+		if ( ! this._tap ) this._tap = { KeyA: { n: 0, last: - 9 }, KeyD: { n: 0, last: - 9 } };
+		const now = this._clock || 0;
+		let out = 0;
+		for ( const code of [ 'KeyA', 'KeyD' ] ) {
+
+			const t = this._tap[ code ];
+			if ( i.hit && i.hit( code ) ) {
+
+				if ( now - t.last > 0.55 ) t.n = 0;
+				t.n ++;
+				t.last = now;
+				if ( t.n >= 3 ) {
+
+					t.n = 0;
+					t.last = - 9;
+					out = code === 'KeyA' ? 1 : - 1;
+
+				}
+
+			} else if ( now - t.last > 0.6 ) t.n = 0;
+
+		}
+
+		return out;
+
+	}
+
+	// ---------------------------------------------------------------- 游戏结束 / 精彩回放
+	_checkGameOver( dt ) {
+
+		const f = this.flight;
+		const down = ! f.alive || f.phase !== 'fly';
+		if ( ! down ) {
+
+			if ( this._goPending ) { this._goPending = false; f.freezeRespawn = false; }
+			this._wasDown = false;
+			return;
+
+		}
+
+		if ( ! this._wasDown ) {
+
+			this._wasDown = true;
+			this._goT = 0;
+			// 本局有精彩瞬间（含仍在录制尾段的）→ 冻结自动重生，稍后先回放再重生
+			if ( this.highlights && ( this.highlights.count > 0 || this.highlights.pending > 0 ) ) {
+
+				this._goPending = true;
+				f.freezeRespawn = true;
+
+			}
+
+		}
+
+		if ( this._goPending ) {
+
+			this._goT += dt;
+			if ( this._goT >= 1.2 ) {
+
+				this._goPending = false;
+				this._startReplay();
+
+			}
+
+		}
+
+	}
+
+	_startReplay() {
+
+		if ( ! this.highlights ) return false;
+		// 把仍在录制尾段的片段立即收尾，避免漏掉
+		this.highlights.flush();
+		const started = this.highlights.startReplay( { onLabel: ( text ) => {
+
+			const el = this.hud && this.hud.replayLabel ? this.hud.replayLabel : ( typeof document !== 'undefined' ? document.getElementById( 'replayLabel' ) : null );
+			if ( el ) el.textContent = text;
+
+		} } );
+		if ( ! started ) { this.flight.freezeRespawn = false; return false; }
+		this.replayActive = true;
+		if ( typeof document !== 'undefined' ) {
+
+			document.body.classList.add( 'replaying' );
+			const el = document.getElementById( 'replay' );
+			if ( el ) el.classList.add( 'on' );
+
+		}
+
+		return true;
+
+	}
+
+	_updateReplay( dt ) {
+
+		const i = this.input;
+		const skip = !!( i && i.hit && ( i.hit( 'Space' ) || i.hit( 'KeyR' ) || i.hit( 'Enter' ) ) );
+		const going = this.highlights.updateReplay( dt, skip );
+		if ( ! going ) this._finishReplay();
+
+	}
+
+	_finishReplay() {
+
+		if ( ! this.replayActive ) return;
+		this.replayActive = false;
+		if ( typeof document !== 'undefined' ) {
+
+			document.body.classList.remove( 'replaying' );
+			const el = document.getElementById( 'replay' );
+			if ( el ) el.classList.remove( 'on' );
+
+		}
+
+		this.flight.freezeRespawn = false;
+		this.flight.respawn();
+		this._wasDown = false;
+		this._goPending = false;
 
 	}
 
@@ -826,8 +988,38 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		if ( H.rwr ) {
 
 			const inc = w ? w.incoming : 0;
-			H.rwr.textContent = inc > 0 ? '导弹来袭 ×' + inc + ' · 按 C 抛干扰弹' : '';
-			H.rwr.style.display = inc > 0 ? 'block' : 'none';
+			if ( inc > 0 ) {
+
+				const th = w.threat;
+				const info = th && APPROACH[ th.approach ];
+				const extra = info ? ` · ${ info.label } ${ Math.round( th.dist ) }m · ${ info.hint }` : '';
+				H.rwr.textContent = `导弹来袭 ×${ inc }${ extra } · 近距按 C 抛干扰弹`;
+				H.rwr.style.display = 'block';
+				// 越近闪得越快（CSS 动画周期随紧迫度收缩）
+				H.rwr.style.animationDuration = ( 0.6 - 0.42 * ( w.alarmUrgency || 0 ) ).toFixed( 2 ) + 's';
+
+			} else {
+
+				H.rwr.textContent = '';
+				H.rwr.style.display = 'none';
+
+			}
+
+		}
+
+		// 超机动 / 减速状态
+		if ( H.maneuver ) {
+
+			let text = '';
+			if ( f && f.alive && f.phase === 'fly' ) {
+
+				if ( f.maneuver ) text = MANEUVER_HUD[ f.maneuver.type ] || '';
+				else if ( f.input && f.input.brake ) text = '减速 · S 眼镜蛇 / W 钟摆 / A·D 落叶飘';
+
+			}
+
+			if ( H.maneuver.textContent !== text ) H.maneuver.textContent = text;
+			H.maneuver.classList.toggle( 'on', !! text );
 
 		}
 

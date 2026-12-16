@@ -573,7 +573,7 @@ export class GroundForces {
 		const from = new Vector3( v.pos.x, v.pos.y + 3.2, v.pos.z ).addScaledVector( _vA, 1.2 );
 		this.weapons.spawnSAM( from, _vB, { dmg: s.dmg } );
 
-		if ( this.onEvent ) this.onEvent( 'samLaunch', v.label + ' 发射防空导弹 · 按 C 抛干扰弹' );
+		if ( this.onEvent ) this.onEvent( 'samLaunch', v.label + ' 发射防空导弹 · 按上方方向提示机动或近距抛 C 干扰弹' );
 
 	}
 

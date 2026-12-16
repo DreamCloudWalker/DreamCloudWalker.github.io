@@ -37,9 +37,27 @@ const _upB = new Vector3();
 const _losB = new Vector3();
 const _candB = new Vector3();
 
-// 敌方防空导弹：慢、转弯一般、引信近 —— 能被机动甩掉，也能被干扰弹骗走。
-// turn 2.4 rad/s 对 330 m/s 对应转弯半径 ~140 m：不抛诱饵就得靠大过载机动才能甩开。
-const SAM = { speed0: 70, speed1: 330, turn: 2.4, life: 16, prox: 20, dmg: 26 };
+// 敌方防空导弹：速度比之前整体调慢一档（用户要求），转弯一般、引信近。
+// 正面 / 侧面 / 追尾来袭分别用桶滚 / 眼镜蛇 / 钟摆机动规避。
+const SAM = { speed0: 65, speed1: 250, turn: 2.2, life: 18, prox: 18, dmg: 26 };
+
+// 来袭方向分类（spawnSAM 时按导弹初速方向与机头朝向的夹角判定）
+export const APPROACH = {
+	front: { label: '正面来袭', hint: '连按 A/D 桶滚', counter: 'barrel', maneuver: '快速桶滚' },
+	side: { label: '侧面来袭', hint: 'X+S 眼镜蛇', counter: 'cobra', maneuver: '眼镜蛇机动' },
+	rear: { label: '追尾来袭', hint: 'X+W 钟摆', counter: 'pendulum', maneuver: '钟摆机动' },
+};
+export const EVADE_RANGE = 190;      // 正确机动在该距离内完成规避判定（米）
+
+// 干扰弹：一次抛 12 枚铺成一片弹幕，弹体缓慢下坠；
+// · 释放瞬间导弹离飞机较近（≤ closeDist）→ 这片弹幕能诱骗导弹；
+// · 释放过早 → 导弹不理会，只有追击途中实际穿过弹幕（距任一诱饵 < hitRadius）才丢失目标自毁。
+const FLARE = {
+	bundle: 12, max: 48, coolTime: 0.95, life: 6.5,
+	closeDist: 300,     // 近距释放判定（米）
+	hitRadius: 11,      // 导弹穿过弹幕的判定半径（米）
+	decoyProx: 12,      // 被诱骗后撞击诱饵的引爆半径（米）
+};
 
 // ---------------------------------------------------------------- 曳光弹
 export class TracerRenderer {
@@ -338,15 +356,22 @@ export class Weapons {
 			range: 2600, keepRange: 3000, need: 0.35, grace: 0.45, lost: 0,
 		};
 
-		// 热诱饵（干扰弹）：一次抛 4 颗，1 秒一组；整机只带 30 颗，重生才补满。
-		// 敌方红外弹（sams）会把"离它更近的诱饵"当目标 —— 见 _pickDecoy。
-		this.flare = { max: 30, ammo: 30, bundle: 4, coolTime: 0.85, cool: 0, life: 5.5 };
+		// 热诱饵（干扰弹）：一次抛 12 枚铺成弹幕（约 1 秒一组），整机 48 枚（4 组），重生补满。
+		// 释放后弹体脱载机、被阻力拽慢并缓慢下坠；是否有效见 _releaseFlares / _updateSAMS。
+		this.flare = { max: FLARE.max, ammo: FLARE.max, bundle: FLARE.bundle, coolTime: FLARE.coolTime, cool: 0, life: FLARE.life };
 		this.flares = [];
+		this._flareBundle = 0;
 
 		// 敌方防空导弹（GroundForces 调 spawnSAM 发射），独立于玩家的对地导弹
 		this.sams = [];
 		this.samSeq = 0;
 		this._incoming = 0;
+		this._threatDist = Infinity;
+		this._threatApproach = null;
+		this._alarmT = 0;
+		this._alarmOn = false;
+		// 成功规避回调：{ id, maneuver, approach, dist } —— 由 AirApp 挂上，用于记录精彩瞬间
+		this.onEvade = null;
 
 		this._buildMissileAssets();
 
@@ -617,6 +642,10 @@ export class Weapons {
 		for ( const s of this.sams ) this.scene.remove( s.node );
 		this.sams.length = 0;
 		this._incoming = 0;
+		this._threatDist = Infinity;
+		this._threatApproach = null;
+		this._alarmT = 0;
+		this._alarmOn = false;
 		this.lock.target = null;
 		this.lock.t = 0;
 		this.lock.locked = false;
@@ -624,8 +653,9 @@ export class Weapons {
 	}
 
 	// ---------------------------------------------------------------- 热诱饵
-	// 一次抛 4 颗，从机腹两侧弹出：先跟载机同向、随即被阻力拽慢并下落，一路烧着往下掉。
-	// 敌方红外弹会把"离它更近的诱饵"当目标（_pickDecoy），所以机动 + 抛诱饵是能真正规避的。
+	// 一次抛 12 枚：在机尾后方铺成一片横向 ~38 m、上下错开的弹幕；先继承一小部分载机速度，
+	// 随即被阻力拽慢、在重力作用下缓慢下坠（终端约 4 m/s），在释放点后方飘 6 秒多。
+	// 是否骗得走导弹不在这里决定 —— 见 _releaseFlares 的近距离标记与 _updateSAMS 的穿幕判定。
 	_updateFlares( dt, input ) {
 
 		const f = this.flight;
@@ -644,8 +674,9 @@ export class Weapons {
 			s.life -= dt;
 			if ( s.life <= 0 ) { this.flares.splice( i, 1 ); continue; }
 
-			s.v.y -= 9.8 * dt;
-			s.v.multiplyScalar( Math.exp( - 0.9 * dt ) );   // 阻力：几秒内就从"跟着飞机飞"变成"慢慢落"
+			// 缓慢下坠：重力 5.5、阻力 1.35/s → 终端下落速度约 4 m/s
+			s.v.y -= 5.5 * dt;
+			s.v.multiplyScalar( Math.exp( - 1.35 * dt ) );
 			s.p.addScaledVector( s.v, dt );
 
 			const g = this.ground ? this.ground.groundHeight( s.p.x, s.p.z ) : 0;
@@ -668,63 +699,62 @@ export class Weapons {
 		const fl = this.flare;
 		fl.ammo = Math.max( 0, fl.ammo - fl.bundle );
 		fl.cool = fl.coolTime;
+		const bid = ++ this._flareBundle;
 
 		_fwdB.set( 0, 0, - 1 ).applyQuaternion( f.orientation );
 		_sideB.set( 1, 0, 0 ).applyQuaternion( f.orientation );
 		_upB.set( 0, 1, 0 ).applyQuaternion( f.orientation );
 
+		// 12 枚排成 3 排 × 4 列，铺成一片弹幕（横向 ±19 m、前后与高度错开）
+		const cols = 4, rows = Math.ceil( fl.bundle / cols );
 		for ( let i = 0; i < fl.bundle; i ++ ) {
 
-			const s = i % 2 ? 1 : - 1;
+			const cx = i % cols, rz = Math.floor( i / cols );
+			const lat = ( ( cx + 0.5 ) / cols - 0.5 ) * 38 + ( Math.random() - 0.5 ) * 5;
+			const dep = - ( 0.5 - ( rz + 0.5 ) / rows ) * 8 + ( Math.random() - 0.5 ) * 3;
 			const p = new Vector3()
-				.addScaledVector( _sideB, s * ( 0.34 + Math.random() * 0.26 ) )
-				.addScaledVector( _upB, - 0.13 - Math.random() * 0.08 )
-				.addScaledVector( _fwdB, 0.10 + Math.random() * 0.30 )
-				.multiplyScalar( 10 )     // 模型 1 单位 = 10 m
+				.addScaledVector( _sideB, lat )
+				.addScaledVector( _upB, - 1.2 - Math.random() * 3.0 )
+				.addScaledVector( _fwdB, - 2.0 + dep )
 				.add( f.position );
 
-			// 抛得开一点（横向 ±16~30 m/s、向下 8~16 m/s），否则 4 颗挤成一团白点
-			const v = new Vector3().copy( f.velocity ).multiplyScalar( 0.35 )
-				.addScaledVector( _sideB, s * ( 16 + Math.random() * 14 ) )
-				.addScaledVector( _upB, - 8 - Math.random() * 8 )
-				.addScaledVector( _fwdB, - 4 );
+			// 只继承 22% 的载机速度 + 少量抛射初速 → 很快落到机尾后方，然后慢慢飘落
+			const v = new Vector3().copy( f.velocity ).multiplyScalar( 0.22 )
+				.addScaledVector( _sideB, lat * 0.18 + ( Math.random() - 0.5 ) * 4 )
+				.addScaledVector( _upB, - 1.5 - Math.random() * 4.5 )
+				.addScaledVector( _fwdB, - 5 + ( Math.random() - 0.5 ) * 4 );
 
-			this.flares.push( { p, v, life: fl.life * ( 0.72 + Math.random() * 0.28 ) } );
+			this.flares.push( { p, v, life: fl.life * ( 0.8 + Math.random() * 0.2 ), bundle: bid } );
 
 		}
 
+		// 近距离判定：只有「释放这一刻」导弹已经在飞机附近（≤ closeDist），这片弹幕才能诱骗它；
+		// 提前很远释放的弹幕不参与诱骗（导弹只有穿过弹幕才丢目标，见 _updateSAMS）。
+		for ( const s of this.sams ) {
+
+			if ( s.state === 'track' && s.p.distanceTo( f.position ) <= FLARE.closeDist ) s.seducedBy = bid;
+
+		}
+
+		// 镜头短暂后拉，让机尾后方的弹幕留在画面里
+		if ( f.pulseFlareCam ) f.pulseFlareCam();
+
 		this._sfx( 'flare' );
-		if ( this.onEvent ) this.onEvent( 'flare', fl.ammo > 0 ? '释放干扰弹 · 剩 ' + fl.ammo : '干扰弹已耗尽' );
+		if ( this.onEvent ) this.onEvent( 'flare', fl.ammo > 0 ? '释放干扰弹 ×' + fl.bundle + ' · 剩 ' + fl.ammo : '干扰弹已耗尽' );
 
 	}
 
-	// 给某发敌方导弹挑诱饵。
-	// 三个条件：① 在导引头的近场里（420 m）；② 与当前视线夹角 < 40°（不在视场外的东西骗不走）；
-	// ③ 不比飞机远太多（1.6× + 60 m 的余量，给"诱饵刚抛出、还没离开飞机"的那一两秒留空间）。
+	// 给某发敌方导弹挑近距离释放的诱饵（s.seducedBy 指向释放时它已在近距的那一组弹幕）。
 	// 返回 null 表示继续咬飞机。
 	_pickDecoy( s ) {
 
-		if ( ! this.flares.length ) return null;
-		const f = this.flight;
-		const hasPlane = !! f && f.alive && f.phase === 'fly';
-		const dp = hasPlane ? s.p.distanceTo( f.position ) : Infinity;
-		if ( hasPlane ) _losB.subVectors( f.position, s.p ).normalize();
-
+		if ( ! s.seducedBy || ! this.flares.length ) return null;
 		let best = null, bestD = Infinity;
-
 		for ( const fl of this.flares ) {
 
-			_candB.subVectors( fl.p, s.p );
-			const d = _candB.length();
-			if ( d > 420 ) continue;
-			if ( d > dp * 1.6 + 60 ) continue;
-			if ( hasPlane ) {
-
-				_candB.multiplyScalar( 1 / Math.max( d, 1e-3 ) );
-				if ( _candB.dot( _losB ) < 0.766 ) continue;   // cos 40°
-
-			}
-
+			if ( fl.life <= 0 || fl.bundle !== s.seducedBy ) continue;
+			const d = _candB.subVectors( fl.p, s.p ).length();
+			if ( d > 600 ) continue;
 			if ( d < bestD ) { bestD = d; best = fl; }
 
 		}
@@ -734,6 +764,20 @@ export class Weapons {
 	}
 
 	// ---------------------------------------------------------------- 敌方防空导弹
+	// 来袭方向分类：按发射瞬间导弹速度方向与飞机机头方向的点积判定
+	// 正面（迎头飞来）/ 追尾（从后咬上）/ 侧面（横切）
+	_classifyApproach( dir ) {
+
+		const f = this.flight;
+		if ( ! f || ! f.alive || f.phase !== 'fly' ) return 'side';
+		_fwdB.set( 0, 0, - 1 ).applyQuaternion( f.orientation ).normalize();
+		const d = _candB.copy( dir ).normalize().dot( _fwdB );
+		if ( d < - 0.45 ) return 'front';
+		if ( d > 0.45 ) return 'rear';
+		return 'side';
+
+	}
+
 	spawnSAM( from, dir, opts = {} ) {
 
 		const o = Object.assign( {}, SAM, opts );
@@ -741,11 +785,17 @@ export class Weapons {
 		node.position.copy( from );
 		this.scene.add( node );
 
+		const approach = o.approach || this._classifyApproach( dir );
 		const s = {
 			node, p: from.clone(),
 			v: new Vector3().copy( dir ).normalize().multiplyScalar( o.speed0 ),
 			speed: o.speed0, speed0: o.speed0, speed1: o.speed1, turn: o.turn, life: o.life,
-			prox: o.prox, dmg: o.dmg, decoy: null, trailAcc: 0, id: ++ this.samSeq,
+			prox: o.prox, dmg: o.dmg, id: ++ this.samSeq, trailAcc: 0,
+			approach,
+			state: 'track',        // track 咬飞机 / decoy 被近距弹幕诱骗 / lost 丢失目标自毁中
+			decoy: null,           // 当前盯着的诱饵
+			seducedBy: 0,          // 释放时处于近距的那组弹幕 id（0 = 无）
+			lostT: 0,              // lost 状态下剩余自毁倒计时
 		};
 		this.sams.push( s );
 
@@ -756,44 +806,144 @@ export class Weapons {
 
 	}
 
+	_steer( s, tgt, vel, lead, dt ) {
+
+		_b.subVectors( tgt, s.p );
+		const d = _b.length();
+		_a.copy( s.v ).normalize();
+		_b.multiplyScalar( 1 / Math.max( d, 1e-3 ) );
+		// 少量提前量：咬飞机时偏一点拦截航线，咬诱饵时直冲（诱饵几乎不横向移动）
+		if ( lead && vel ) _b.addScaledVector( vel, 0.0012 ).normalize();
+		_a.lerp( _b, Math.min( 1, s.turn * dt ) ).normalize();
+		s.v.copy( _a ).multiplyScalar( s.speed );
+
+	}
+
+	// 导弹本帧飞行路径是否穿过任一枚燃烧中的诱饵（半径 FLARE.hitRadius）
+	_checkFlareIntercept( p0, p1 ) {
+
+		for ( const fl of this.flares ) {
+
+			if ( fl.life <= 0 ) continue;
+			if ( segmentSphere( p0, p1, fl.p, FLARE.hitRadius ) ) return fl;
+
+		}
+
+		return null;
+
+	}
+
 	_updateSAMS( dt ) {
 
 		const f = this.flight;
-		let incoming = 0;
+		const planeAlive = !! f && f.alive && f.phase === 'fly';
+		let incoming = 0, nearest = Infinity, nearestApproach = null;
 
 		for ( let i = this.sams.length - 1; i >= 0; i -- ) {
 
 			const s = this.sams[ i ];
 			s.life -= dt;
-			s.speed = Math.min( s.speed1, s.speed + 120 * dt );
+			s.speed = Math.min( s.speed1, s.speed + 90 * dt );
+			_prev.copy( s.p );
+			let boom = false, hitPlane = false, boomScale = 1.1;
 
-			// 诱饵一旦骗走就一直咬到它熄灭：红外导引头不会在诱饵和飞机之间来回犹豫
-			if ( s.decoy && ( s.decoy.life <= 0 || ! this.flares.includes( s.decoy ) ) ) s.decoy = null;
-			if ( ! s.decoy ) s.decoy = this._pickDecoy( s );
+			// ---- 状态迁移（正在咬飞机的）：正确机动规避 / 近距弹幕诱骗
+			if ( s.state === 'track' ) {
 
-			const planeAlive = !! f && f.alive && f.phase === 'fly';
-			const tgt = s.decoy ? s.decoy.p : ( planeAlive ? f.position : null );
-			if ( ! s.decoy && planeAlive ) incoming ++;
+				if ( planeAlive ) {
 
-			if ( tgt ) {
+					const want = APPROACH[ s.approach ].counter;
+					const cur = f.maneuver ? f.maneuver.type : null;
+					const dist = s.p.distanceTo( f.position );
+					if ( cur && cur === want && dist < EVADE_RANGE ) {
 
-				_b.subVectors( tgt, s.p );
-				const d = _b.length();
-				_a.copy( s.v ).normalize();
-				_b.multiplyScalar( 1 / Math.max( d, 1e-3 ) );
-				// 少量提前量：咬飞机时偏一点拦截航线，咬诱饵时直冲（诱饵几乎不横向移动）
-				if ( ! s.decoy && planeAlive ) _b.addScaledVector( f.velocity, 0.0012 ).normalize();
-				_a.lerp( _b, Math.min( 1, s.turn * dt ) ).normalize();
-				s.v.copy( _a ).multiplyScalar( s.speed );
+						// 对应方向的规避机动在导弹逼近时完成：导弹丢失目标，掠过自毁
+						s.state = 'lost';
+						s.lostT = 0.3;
+						if ( this.onEvade ) this.onEvade( { id: s.id, maneuver: cur, approach: s.approach, dist } );
+						if ( this.onEvent ) this.onEvent( 'evade', APPROACH[ s.approach ].maneuver + '规避成功！' );
 
-			} else {
+					}
 
-				s.v.normalize().multiplyScalar( s.speed );
+				}
+
+				if ( s.state === 'track' && planeAlive && s.seducedBy ) {
+
+					const fl = this._pickDecoy( s );
+					if ( fl ) { s.state = 'decoy'; s.decoy = fl; s.seducedBy = 0; }
+
+				}
 
 			}
 
-			s.p.addScaledVector( s.v, dt );
+			// ---- 运动 / 命中判定
+			if ( s.state === 'track' ) {
 
+				if ( planeAlive ) {
+
+					incoming ++;
+					const d = s.p.distanceTo( f.position );
+					if ( d < nearest ) { nearest = d; nearestApproach = s.approach; }
+					this._steer( s, f.position, f.velocity, true, dt );
+					s.p.addScaledVector( s.v, dt );
+
+					// 飞行路径穿过干扰弹幕 → 导引头被强光致盲/丢失目标，自毁
+					if ( this._checkFlareIntercept( _prev, s.p ) ) {
+
+						s.state = 'lost';
+						s.lostT = 0.22;
+						if ( this.onEvent ) this.onEvent( 'flareEvade', '导弹穿过干扰弹幕 · 丢失目标自毁' );
+
+					} else if ( s.p.distanceTo( f.position ) < s.prox ) {
+
+						boom = true; hitPlane = true; boomScale = 1.4;
+
+					}
+
+				} else {
+
+					// 飞机已不在：直飞
+					s.v.normalize().multiplyScalar( s.speed );
+					s.p.addScaledVector( s.v, dt );
+
+				}
+
+			} else if ( s.state === 'decoy' ) {
+
+				const fl = s.decoy;
+				if ( ! fl || fl.life <= 0 || ! this.flares.includes( fl ) ) {
+
+					// 诱饵烧完还没撞上：导弹丢了目标，自毁
+					s.state = 'lost';
+					s.lostT = 0.2;
+
+				} else {
+
+					this._steer( s, fl.p, null, false, dt );
+					s.p.addScaledVector( s.v, dt );
+					if ( s.p.distanceTo( fl.p ) < FLARE.decoyProx ) {
+
+						boom = true; boomScale = 1.05;
+						if ( this.onEvent ) this.onEvent( 'flareEvade', '干扰弹诱骗成功 · 导弹自毁' );
+
+					}
+
+				}
+
+			} else {
+
+				// lost：直飞 + 定时自毁（不再追踪飞机，不再造成伤害）
+				s.v.normalize().multiplyScalar( s.speed );
+				s.p.addScaledVector( s.v, dt );
+				s.lostT -= dt;
+				if ( s.lostT <= 0 ) boom = true;
+
+			}
+
+			if ( ! boom && this.ground && s.p.y <= this.ground.groundHeight( s.p.x, s.p.z ) ) boom = true;
+			if ( ! boom && s.life <= 0 ) boom = true;
+
+			// ---- 姿态与尾焰
 			_a.copy( s.v ).normalize();
 			s.node.position.copy( s.p );
 			s.node.quaternion.setFromUnitVectors( _zAxis, _a );
@@ -812,21 +962,9 @@ export class Weapons {
 
 			}
 
-			let boom = false, hitPlane = false;
-			const prox = s.decoy ? 10 : s.prox;
-			if ( tgt && s.p.distanceTo( tgt ) < prox ) {
-
-				boom = true;
-				hitPlane = ! s.decoy;
-
-			}
-
-			if ( ! boom && this.ground && s.p.y <= this.ground.groundHeight( s.p.x, s.p.z ) ) boom = true;
-			if ( ! boom && s.life <= 0 ) boom = true;
-
 			if ( boom ) {
 
-				if ( this.fx ) this.fx.explode( s.p, hitPlane ? 1.4 : 1.1 );
+				if ( this.fx ) this.fx.explode( s.p, boomScale );
 				this._sfx( 'boom', this.camera ? this.camera.position.distanceTo( s.p ) : 0, 1.2 );
 				if ( hitPlane && f && f.alive && f.phase === 'fly' ) {
 
@@ -843,11 +981,47 @@ export class Weapons {
 		}
 
 		this._incoming = incoming;
+		this._threatDist = nearest;
+		this._threatApproach = nearestApproach;
+		this._updateAlarm( dt );
 
 	}
 
-	// HUD：正在咬飞机的敌方导弹数（诱饵骗走的不算）
+	// 来袭告警音：离得越近间隔越短（0.85 s → 0.08 s）、音调越尖
+	_updateAlarm( dt ) {
+
+		const d = this._threatDist;
+		if ( ! ( d < Infinity ) ) { this._alarmT = 0; this._alarmOn = false; return; }
+		const u = Math.max( 0, Math.min( 1, ( 1500 - d ) / ( 1500 - 90 ) ) );
+		const interval = 0.85 - 0.77 * Math.pow( u, 1.2 );
+		if ( ! this._alarmOn ) { this._alarmOn = true; this._alarmT = interval; }
+		this._alarmT += dt;
+		if ( this._alarmT >= interval ) {
+
+			this._alarmT = 0;
+			this._sfx( 'missileAlarm', u );
+
+		}
+
+	}
+
+	// HUD：正在咬飞机的敌方导弹数（诱骗/丢失目标的不算）
 	get incoming() { return this._incoming; }
+
+	// HUD：最近一枚来袭导弹的距离与方向（无威胁时返回 null）
+	get threat() {
+
+		return this._threatDist < Infinity ? { dist: this._threatDist, approach: this._threatApproach } : null;
+
+	}
+
+	// HUD：告警紧迫度 0..1（用于闪烁频率）
+	get alarmUrgency() {
+
+		if ( ! ( this._threatDist < Infinity ) ) return 0;
+		return Math.max( 0, Math.min( 1, ( 1500 - this._threatDist ) / ( 1500 - 90 ) ) );
+
+	}
 
 	// ---------------------------------------------------------------- 子弹
 	_updateBullets( dt, camera ) {

@@ -311,6 +311,44 @@ export class Sound {
 
 	}
 
+	// ---------------------------------------------------------------- 导弹逼近告警
+	// RWR 告警音：方波"滴"声。urgency 0..1：越接近 1 音调越高、音更长，并依次叠成双响/三连音。
+	// 重复间隔由 Weapons._updateAlarm 按最近来袭导弹距离调度（0.85 s → 0.08 s）。
+	missileAlarm( urgency = 0.5 ) {
+
+		if ( ! this._rate( 'missileAlarm', 0.05 ) ) return;
+		const ctx = this._ensure();
+		if ( ! ctx ) return;
+		const t = ctx.currentTime;
+		const u = Math.max( 0, Math.min( 1, urgency ) );
+		const f0 = 1080 + u * 520;
+
+		const beep = ( at, len, freq, amp ) => {
+
+			const osc = ctx.createOscillator();
+			osc.type = 'square';
+			osc.frequency.setValueAtTime( freq, at );
+			const bp = ctx.createBiquadFilter();
+			bp.type = 'bandpass';
+			bp.frequency.value = freq;
+			bp.Q.value = 2.2;
+			const g = ctx.createGain();
+			g.gain.setValueAtTime( 0.0001, at );
+			g.gain.exponentialRampToValueAtTime( amp, at + 0.004 );
+			g.gain.exponentialRampToValueAtTime( 0.0001, at + len );
+			osc.connect( bp ).connect( g ).connect( this.master );
+			osc.start( at );
+			osc.stop( at + len + 0.02 );
+
+		};
+
+		const amp = 0.07 + 0.11 * u;
+		beep( t, 0.04 + 0.05 * u, f0, amp );
+		if ( u > 0.62 ) beep( t + 0.055, 0.035 + 0.03 * u, f0 * 1.12, amp * 0.9 );
+		if ( u > 0.85 ) beep( t + 0.105, 0.035, f0 * 1.2, amp * 0.85 );
+
+	}
+
 	// ---------------------------------------------------------------- 爆炸
 	// 五层叠加，缺一层都会"不够震撼"：
 	//   1. 起爆脆响（~0.1 s 的高频噪声）：近处先听到一声"炸"；

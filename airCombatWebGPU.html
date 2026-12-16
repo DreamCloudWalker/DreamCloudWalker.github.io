@@ -40,6 +40,28 @@
 	@keyframes rwrblink { from { opacity: .45; } to { opacity: 1; } }
 	#hitflash { position: absolute; inset: 0; z-index: 11; pointer-events: none; opacity: 0;
 		box-shadow: inset 0 0 160px 40px rgba(255, 60, 30, 0.65); transition: opacity .12s ease; }
+	/* 超机动 / 减速状态提示 */
+	#maneuver { position: absolute; left: 50%; bottom: 15%; transform: translateX(-50%); z-index: 12;
+		padding: 4px 14px; border-radius: 6px; background: rgba(8, 22, 34, 0.58);
+		border: 1px solid rgba(120, 200, 255, 0.35); color: #c4ecff;
+		font: 600 14px/1.4 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.14em;
+		text-shadow: 0 0 12px rgba(90, 180, 255, 0.55); opacity: 0; transition: opacity .15s ease; pointer-events: none; }
+	#maneuver.on { opacity: 1; }
+	/* 游戏结束 · 精彩瞬间回放（上下黑边 + 标题 + 片段说明） */
+	#replay { position: absolute; inset: 0; z-index: 16; display: none; pointer-events: none; }
+	#replay.on { display: block; }
+	#replay::before, #replay::after { content: ''; position: absolute; left: 0; right: 0; height: 10vh; background: #000; opacity: 0.82; }
+	#replay::before { top: 0; }
+	#replay::after { bottom: 0; }
+	#replay .rt { position: absolute; z-index: 2; left: 50%; top: 2.4vh; transform: translateX(-50%); color: #ffe2b8;
+		font: 600 16px/1.4 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.24em;
+		text-shadow: 0 0 16px rgba(255, 150, 60, 0.55); }
+	#replay .rl { position: absolute; z-index: 2; left: 50%; bottom: 3vh; transform: translateX(-50%); color: #d8ecfa;
+		font: 500 13px/1.4 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.1em; white-space: nowrap; }
+	#replay .rh { position: absolute; z-index: 2; right: 16px; top: 3.2vh; color: #8ea4b6;
+		font: 500 11px/1.4 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 0.06em; }
+	body.replaying #ammo, body.replaying #keys, body.replaying #tel, body.replaying #fps, body.replaying #reticle,
+	body.replaying #lockcone, body.replaying #locks, body.replaying #rwr, body.replaying #maneuver, body.replaying #tip { display: none !important; }
 	/* 机炮准星：跟随真实炮线（由 AirApp 每帧写 transform），不再写死屏幕正中 */
 	#reticle { position: absolute; left: 0; top: 0; width: 54px; height: 54px; z-index: 9;
 		pointer-events: none; opacity: .62; will-change: transform; }
@@ -104,14 +126,17 @@
 <div id="warn"></div>
 <div id="rwr"></div>
 <div id="hitflash"></div>
+<div id="maneuver"></div>
+<div id="replay"><div class="rt">精彩瞬间回放</div><div class="rl" id="replayLabel"></div><div class="rh">空格 / R 跳过</div></div>
 <div id="keys" class="hud">
-	<div><b>W/S</b> 俯仰　<b>A/D</b> 滚转　<b>Q/E</b> 偏航　<b>Shift</b> 加力（持续加速可突破音速，触发音爆）　<b>F</b> 弹射　<b>R</b> 重生　<b>T</b> 昼夜</div>
-	<div class="sub"><b>空格 / 左键</b> 机炮（按住连射，打空 200 发冷却 6 s）　<b>K / 右键</b> 导弹（4 枚打空冷却 12 s）　<b>C</b> 干扰弹（抛热诱饵躲防空导弹）　<b>机头对准敌人自动锁定</b>（红框，导弹追踪锁定目标）</div>
+	<div><b>W/S</b> 俯仰　<b>A/D</b> 滚转　<b>Q/E</b> 偏航　<b>Shift</b> 加力（持续加速可突破音速，触发音爆）　<b>X</b> 减速　<b>F</b> 弹射　<b>R</b> 重生　<b>T</b> 昼夜</div>
+	<div class="sub"><b>空格 / 左键</b> 机炮（按住连射，打空 200 发冷却 6 s）　<b>K / 右键</b> 导弹（4 枚打空冷却 12 s）　<b>C</b> 干扰弹（一次 12 枚弹幕：近距释放才诱骗，提前释放需导弹穿过弹幕才丢目标自毁）　<b>机头对准敌人自动锁定</b></div>
+	<div class="sub"><b>三连 A / D</b> 快速桶滚两圈 + 侧移（躲正面来袭导弹）　<b>X+S</b> 眼镜蛇机动（躲侧面来袭）　<b>X+W</b> 钟摆机动（躲追尾来袭）　<b>X+A/D</b> 落叶飘</div>
 </div>
 <div id="ammo" class="hud">
 	<div class="row gun" id="rowGun"><b>机炮</b><span id="gunN">200</span><i><em id="gunBar"></em></i></div>
 	<div class="row msl" id="rowMsl"><b>导弹</b><span id="mslN">4</span><i><em id="mslBar"></em></i></div>
-	<div class="row flr" id="rowFlr"><b>干扰弹</b><span id="flrN">30</span><i><em id="flrBar"></em></i></div>
+	<div class="row flr" id="rowFlr"><b>干扰弹</b><span id="flrN">48</span><i><em id="flrBar"></em></i></div>
 	<div class="row hp" id="rowHp"><b>机体</b><span id="hpN">100</span><i><em id="hpBar"></em></i></div>
 	<div class="row foe" id="rowFoe"><b>敌人</b><span id="foeN">12/12</span><i><em id="foeBar"></em></i></div>
 </div>
