@@ -43,8 +43,14 @@
                 box-sizing: border-box;
             }
 
+            html {
+                height: 100%;
+            }
+
             body {
                 margin: 0;
+                height: 100%;
+                overflow: hidden;   /* 整页不滚：侧栏与主区各自独立滚动 */
                 font-family: var(--font-ui);
                 color: var(--text-primary);
                 background: var(--page-bg);
@@ -61,11 +67,16 @@
             div#horizontal {
                 display: flex;
             }
+            div#vertical {
+                height: 100%;
+            }
             div#horizontal_parent {
                 display: flex;
-                align-items: flex-start;
+                align-items: stretch;   /* 两列等高，各自内部滚动 */
+                height: 100%;
                 gap: var(--sidebar-canvas-gap);
                 position: relative;
+                overflow: hidden;
             }
             /* 画布 + 各 demo 面板同一列，紧跟 WebGL 区域 */
             .main-content {
@@ -76,11 +87,15 @@
                 align-items: stretch;
                 gap: 12px;
                 margin: 16px 20px 24px 0;
+                height: 100%;
+                min-height: 0;
                 overflow-x: auto;
+                overflow-y: auto;       /* 主区内容独立滚动，与侧栏互不干扰 */
             }
             .left-menu {
                 align-self: stretch;
-                min-height: 100vh;
+                height: 100%;
+                min-height: 0;          /* flex 子项允许收缩，交给自身 overflow-y 滚动 */
                 width: var(--sidebar-width);
                 min-width: 200px;
                 max-width: 360px;

@@ -62,22 +62,22 @@ export const FLIGHT = {
 	// ---- 减速 / 超机动（X 减速键 + 拉杆/推杆/滚转；空中三连 A/D 桶滚）----
 	brakeSpeed: 55.0,      // 按住减速键（气动刹车）时速度趋近的目标 m/s
 	brakeTime: 0.55,       // 减速时间常数（秒）
-	// 眼镜蛇：快速抬头 110° → 掉速到几乎为 0 → 慢慢恢复原来的飞行姿态
+	// 眼镜蛇：边抬头边减速并缓慢爬升 → 到 110° 后掉速到"慢但仍在前进"的下限并缓慢下降
+	// → 恢复平飞（回落速度是原来 2.4 s 的 2 倍）
 	cobraUp: 0.95,         // 抬头段（秒）
-	cobraHold: 1.75,       // 90° 以上保持段（秒，此时速度已掉到失速下限）
-	cobraDown: 2.4,        // 缓慢回落恢复原姿态（秒）
-	cobraDur: 5.1,         // = up + hold + down
+	cobraHold: 1.75,       // 110° 保持段（秒）
+	cobraDown: 1.2,        // 回落恢复平飞（秒）：原 2.4 s 的一半 → 恢复速度快 2 倍
+	cobraDur: 3.9,         // = up + hold + down
 	cobraPitch: 1.92,      // 机头最大上仰角（rad）≈ 110°
-	cobraStallSpeed: 1.2,  // 失速时速度趋近的下限 m/s（几乎停住）
-	// 钟摆：像眼镜蛇一样抬头 110°，然后以飞机自身坐标做偏航左右摆动，最后缓慢回落
-	pendulumUp: 0.95,
-	pendulumSwing: 3.4,
-	pendulumDown: 2.4,
-	pendulumDur: 6.75,     // = up + swing + down
-	pendulumAmp: 1.92,     // 抬头角（rad）≈ 110°
-	pendulumYawAmp: 1.0,   // 绕机身 Y 轴的偏航摆幅（rad）≈ ±57°
-	pendulumPeriod: 2.2,   // 摆动周期（秒）
-	pendulumStallSpeed: 3.0,
+	cobraStallSpeed: 26.0, // 掉速下限 m/s（≈ 94 km/h）：很慢但仍在前进，不是悬停静止
+	cobraDecay: 0.62,      // 减速时间常数（秒）：抬头 0.95 s 时已从巡航掉到 ~46 m/s
+	cobraClimb: 15.0,      // 抬头段顶点的上升速度 m/s：抬头时整体缓慢爬升
+	cobraSink: 3.5,        // 仰角到 110° 后的缓慢下降速度 m/s
+	cobraSinkBlend: 0.45,  // 到 110° 后由爬升过渡到下降的时间（秒）
+	// 钟摆：与眼镜蛇相同的抬头 / 掉速 / 先升后降 / 快速改平流程，
+	// 但整个过程中同时绕世界竖直轴偏航一整圈（360°），完成时回到原航向
+	pendulumPitch: 1.92,   // 抬头角（rad）≈ 110°
+	pendulumYawTurns: 1.0, // 偏航圈数：完成动作时正好偏航一圈
 	// 落叶飘：原地失速尾旋 —— 绕机尾后方两个机身长处的固定枢轴偏航一圈
 	fallingDur: 5.6,
 	fallingPivot: 52.0,    // 枢轴到机头中心的距离（米）= 尾后 2 个机身长 + 半个机身
@@ -566,8 +566,8 @@ export class Flight {
 
 		} else if ( type === 'pendulum' ) {
 
-			m.dur = F.pendulumDur;
-			m.amp = F.pendulumAmp;
+			m.dur = F.cobraUp + F.cobraHold + F.cobraDown;
+			m.amp = F.pendulumPitch;
 			m.dir = new Vector3( 0, 0, - 1 ).applyQuaternion( this.orientation ).normalize();
 
 		} else if ( type === 'falling' ) {
@@ -599,6 +599,46 @@ export class Flight {
 
 	}
 
+	// 眼镜蛇 / 钟摆共用的"过失速掉速 + 升降"剖面（t = 动作开始后的秒数）：
+	//   抬头段：边抬头边减速，同时缓慢爬升（上升速度 sin 缓入到 cobraClimb）
+	//   110° 段：cobraSinkBlend 秒内由爬升平滑过渡到缓慢下降（cobraSink），速度衰减到 cobraStallSpeed 附近
+	//   回落段：继续缓慢下降，临近改平时把下降速度平滑收回 0
+	_stallProfile( t, speed0 ) {
+
+		const F = FLIGHT;
+		const up = F.cobraUp, holdEnd = up + F.cobraHold;
+		const speed = F.cobraStallSpeed + ( speed0 - F.cobraStallSpeed ) * Math.exp( - t / F.cobraDecay );
+		let vy;
+		if ( t < up ) {
+
+			vy = F.cobraClimb * Math.sin( 0.5 * Math.PI * ( t / up ) );
+
+		} else if ( t < holdEnd ) {
+
+			const k = Math.min( 1, ( t - up ) / F.cobraSinkBlend );
+			const s = k * k * ( 3 - 2 * k );
+			vy = F.cobraClimb + ( - F.cobraSink - F.cobraClimb ) * s;
+
+		} else {
+
+			const k = Math.min( 1, ( t - holdEnd ) / F.cobraDown );
+			const s = k * k * ( 3 - 2 * k );
+			vy = - F.cobraSink * ( 1 - s );
+
+		}
+
+		return { speed, vy };
+
+	}
+
+	// 姿态回落：0 → 1 的 smoothstep 回正量（恢复段共用）
+	_recoverK( t, holdEnd ) {
+
+		const k = Math.max( 0, Math.min( 1, ( t - holdEnd ) / FLIGHT.cobraDown ) );
+		return k * k * ( 3 - 2 * k );
+
+	}
+
 	// 机动动作每帧脚本：接管姿态、速度与位移，舵面角速度由姿态导数反推（视觉用）
 	_updateManeuver( dt ) {
 
@@ -608,53 +648,43 @@ export class Flight {
 		m.t += dt;
 		const t = m.t;
 		const u = Math.min( 1, t / m.dur );
+		const up = F.cobraUp, holdEnd = up + F.cobraHold;
 		let theta = 0, roll = 0, yaw = 0, angNow = null;
 
 		if ( m.type === 'cobra' ) {
 
-			// 眼镜蛇：机头快速上仰到 ~110° → 失速掉速到几乎为 0 → 慢慢恢复原来的飞行姿态
-			const up = F.cobraUp, holdEnd = up + F.cobraHold, end = holdEnd + F.cobraDown;
+			// 眼镜蛇：边抬头边减速并缓慢爬升 → 110° 掉速下限（仍在前进）并缓慢下降 → 快速恢复平飞
 			if ( t < up ) theta = m.amp * ( 1 - Math.pow( 1 - t / up, 3 ) );
 			else if ( t < holdEnd ) theta = m.amp;
-			else if ( t < end ) {
+			else theta = m.amp * ( 1 - this._recoverK( t, holdEnd ) );
 
-				const k = ( t - holdEnd ) / F.cobraDown;
-				theta = m.amp * ( 1 - k * k * ( 3 - 2 * k ) );
-
-			}
-
-			// 速度指数衰减到失速下限（抬头几秒后几乎悬停）；动作结束后由正常飞行逻辑慢慢加速回巡航
-			this.speed = F.cobraStallSpeed + ( m.speed0 - F.cobraStallSpeed ) * Math.exp( - t / 0.42 );
+			const prof = this._stallProfile( t, m.speed0 );
+			this.speed = prof.speed;
 			this.velocity.copy( m.dir ).multiplyScalar( this.speed );
+			this.velocity.y += prof.vy;
 			this.position.addScaledVector( this.velocity, dt );
 			this.orientation.copy( m.baseQ ).multiply( _q.setFromAxisAngle( _axisX, theta ) );
 
 		} else if ( m.type === 'pendulum' ) {
 
-			// 钟摆：像眼镜蛇一样抬头 110°，然后以飞机自身坐标绕机身 Y 轴偏航左右摆动，最后慢慢回落
-			const up = F.pendulumUp, swingEnd = up + F.pendulumSwing, end = swingEnd + F.pendulumDown;
+			// 钟摆：与眼镜蛇相同的抬头 / 掉速 / 先缓升后缓降 / 快速改平；
+			// 同时整个动作过程绕世界竖直轴偏航一整圈（smoothstep 缓入缓出），完成时回到原航向
 			if ( t < up ) theta = m.amp * ( 1 - Math.pow( 1 - t / up, 3 ) );
-			else if ( t < swingEnd ) {
+			else if ( t < holdEnd ) theta = m.amp;
+			else theta = m.amp * ( 1 - this._recoverK( t, holdEnd ) );
 
-				theta = m.amp;
-				const sw = ( t - up ) / F.pendulumSwing;
-				const env = Math.sin( Math.PI * sw );   // 摆动两端收幅，结束时回到中立
-				yaw = m.side * F.pendulumYawAmp * env * Math.sin( 2 * Math.PI * ( t - up ) / F.pendulumPeriod );
+			const su = u * u * ( 3 - 2 * u );
+			yaw = m.side * Math.PI * 2 * F.pendulumYawTurns * su;
 
-			} else if ( t < end ) {
-
-				const k = ( t - swingEnd ) / F.pendulumDown;
-				theta = m.amp * ( 1 - k * k * ( 3 - 2 * k ) );
-
-			}
-
-			this.speed = F.pendulumStallSpeed + ( m.speed0 - F.pendulumStallSpeed ) * Math.exp( - t / 0.5 );
-			this.orientation.copy( m.baseQ )
-				.multiply( _q.setFromAxisAngle( _axisX, theta ) )
-				.multiply( _q.setFromAxisAngle( _axisY, yaw ) );
-			_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
-			this.velocity.copy( _fwd ).multiplyScalar( this.speed );
+			const prof = this._stallProfile( t, m.speed0 );
+			this.speed = prof.speed;
+			// 航向跟着偏航转：速度沿水平航向（绕世界竖轴转 yaw），不沿机头
+			this.velocity.copy( m.dir ).applyAxisAngle( _worldUp, yaw ).multiplyScalar( this.speed );
+			this.velocity.y += prof.vy;
 			this.position.addScaledVector( this.velocity, dt );
+			_q.setFromAxisAngle( _worldUp, yaw );
+			this.orientation.copy( _q ).multiply( m.baseQ )
+				.multiply( _q2.setFromAxisAngle( _axisX, theta ) );
 
 		} else if ( m.type === 'falling' ) {
 
