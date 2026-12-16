@@ -16,7 +16,7 @@
 | **色域 (gamut)** | Rec.709 / sRGB | DCI-P3 / Rec.2020 | 能表达的颜色范围（见下文马蹄图） |
 | **亮度 (luminance)** | ~100 nits | 1000+ nits | 峰值亮度与动态范围 |
 
-<img src="../blog/pics/hdr_luminance_range.png" alt="hdr_luminance_range" style="zoom:90%;" />
+<img src="blog/pics/hdr_luminance_range.png" alt="hdr_luminance_range" style="zoom:90%;" />
 
 三者互相独立又常被打包一起说。本节 Demo 聚焦"亮度动态范围"的压缩（Tone Mapping），而"色域"这一维度，最经典的表达工具就是下面这张马蹄图。
 
@@ -24,7 +24,7 @@
 
 要谈"色域"，绕不开这张色彩科学里最著名的图 —— **CIE 1931 色度图 (Chromaticity Diagram)**，因其形状又被称作**马蹄图**或**舌形图**。
 
-<img src="../blog/pics/cie1931_horseshoe.png" alt="cie1931_horseshoe" style="zoom:80%;" />
+<img src="blog/pics/cie1931_horseshoe.png" alt="cie1931_horseshoe" style="zoom:80%;" />
 
 **它是怎么来的？** 人眼视网膜有三种视锥细胞（对长/中/短波敏感），任何颜色进入眼睛都会被编码成三个刺激值 `(L, M, S)`。CIE 用一组匹配实验把它标准化为三刺激值 `(X, Y, Z)`，再做归一化投影到二维平面，得到色度坐标：
 
@@ -65,7 +65,7 @@ SDR 的 gamma 曲线在 `100 nits` 就到顶了，根本没有"编码空间"去�
 
 本节 Demo 就是它最直观的演示。**默认的"真实 HDR 照片"模式**加载了一张 Radiance `.hdr` 文件：拖动**曝光 (exposure)** 滑块，你能亲眼看到"窗外/室内"两段亮度无法同时看清；再切换不同算子，观察高光（窗户、天窗）是"死白一片"还是"柔和滚降保留了云彩层次"。另一个**"程序化 HDR 场景"模式**则在片元着色器里直接算出一个 HDR 场景 —— 暗背景上几个辐射值高达几十上百的强光源，把"辐射值可以远大于 1"这件事讲得最纯粹。
 
-<img src="../blog/pics/tonemap_curves.png" alt="tonemap_curves" style="zoom:80%;" />
+<img src="blog/pics/tonemap_curves.png" alt="tonemap_curves" style="zoom:80%;" />
 
 **① Clamp（直接截断）** —— 反面教材：
 

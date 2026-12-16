@@ -13,7 +13,7 @@
  jk = i     kj = -i
  ki = j     ik = -j
 四元数的定义可以用来表达笛卡尔坐标系的旋转，其中i,j,k分别代表笛卡尔坐标系里xyz三个轴的单位向量。这些表达式里 ij = k 是不是很眼熟？两个互相垂直的单位向量的叉乘等于垂直于两个向量的单位向量。如图：
-<img src="../blog/pics/quaternion.jpg" alt="quaternion" style="zoom:33%;" />
+<img src="blog/pics/quaternion.jpg" alt="quaternion" style="zoom:33%;" />
 
 ## 优点
 四元数提供了一种方便且高效的方式来表示三维空间中的旋转，具体优点如下：

@@ -15,11 +15,11 @@ View矩阵可以由两个矩阵合成:
  - 被观察的目标点. 指明相机的朝向 at(atX, atY,atZ)
  - 顶部朝向：确定在相机哪个方向是向上的，一般取(0, 1, 0) up(upX,upY, upZ)
 
-<img src="../blog/pics/view_matrix_1.jpg" alt="view_matrix_1" style="zoom:33%;" />
+<img src="blog/pics/view_matrix_1.jpg" alt="view_matrix_1" style="zoom:33%;" />
 
 下面我们来看看怎样通过Camera的位置、朝向的点坐标、以及Camera的上方向向量得到对应的View Matrix，首先给Camera定一个坐标系： 
 
-<img src="../blog/pics/view_matrix_2.jpg" alt="view_matrix_2" style="zoom:67%;" />
+<img src="blog/pics/view_matrix_2.jpg" alt="view_matrix_2" style="zoom:67%;" />
 
 NUV这三个向量是怎么来的呢？我们将Camera的坐标记为eye，朝向的点坐标记为lookat，上方向向量记为up，那么： 
  - N向量：eye - lookat 
@@ -31,11 +31,11 @@ NUV这三个向量是怎么来的呢？我们将Camera的坐标记为eye，朝�
 
 注意，这里的R^(-1)T^(-1)看起来貌不惊人，实际上就是我们要求的View Matrix。 根据前面的知识，我们能很容易得到T^(-1): 
 
-<img src="../blog/pics/view_matrix_3.jpg" alt="view_matrix_3" style="zoom:50%;" />
+<img src="blog/pics/view_matrix_3.jpg" alt="view_matrix_3" style="zoom:50%;" />
 
 这个直观上也好理解，比如本来是平移Tx，逆过来就是平移-Tx，依此类推。 再回顾一下我们的目标R^-1T^-1，现在还差R^-1，现在再次回到我们假想的Camera，前面说要对它做TR，当做完R后，Camera会旋转至某个姿态： 
 
-<img src="../blog/pics/view_matrix_4.png" alt="view_matrix_4" style="zoom:25%;" />
+<img src="blog/pics/view_matrix_4.png" alt="view_matrix_4" style="zoom:25%;" />
 
 XYZ和UVN都可以看成是一组基，根据线性代数公式可将一个点在XYZ基下的坐标转成在UVN基下的坐标，R就相当于是把基XYZ变换成UVN的变换矩阵，其中： 
 
@@ -49,17 +49,17 @@ N = （Nx, Ny, Nz）^T,
 
 则有： 
 
-<img src="../blog/pics/view_matrix_5.jpg" alt="view_matrix_5" style="zoom:50%;" />
+<img src="blog/pics/view_matrix_5.jpg" alt="view_matrix_5" style="zoom:50%;" />
 
 于是： 
 
-<img src="../blog/pics/view_matrix_6.jpg" alt="view_matrix_6" style="zoom:50%;" />
+<img src="blog/pics/view_matrix_6.jpg" alt="view_matrix_6" style="zoom:50%;" />
 
 由于R是正交矩阵，有性质：R^-1=R^T（R^T代表R的转置），为什么R是正交矩阵？ Tips:方阵A正交的充要条件是A的行（列) 向量组是单位正交向量组。 于是：
 
-<img src="../blog/pics/view_matrix_7.jpg" alt="view_matrix_7" style="zoom:50%;" />
+<img src="blog/pics/view_matrix_7.jpg" alt="view_matrix_7" style="zoom:50%;" />
 
 现在我们T^-1和R^-1都有了，R^-1T^-1也就是最终的View Matrix可以很容易地计算出来了，因为OpenGL中坐标是4维的，所以这里将矩阵写成4*4的：
 
-<img src="../blog/pics/view_matrix_8.jpg" alt="view_matrix_8" style="zoom:50%;" />
+<img src="blog/pics/view_matrix_8.jpg" alt="view_matrix_8" style="zoom:50%;" />
 

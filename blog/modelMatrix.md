@@ -20,10 +20,10 @@ OpenGL 通常使用右手坐标系，右手坐标系是一种三维坐标系统�
 #### 向量加减
 向量的加法可以被定义为是分量的(Component-wise)相加，即将一个向量中的每一个分量加上另一个向量的对应分量：
 向量v = (4, 2)和k = (1, 2)可以直观地表示为：
-<img src="../blog/pics/vector_plus.jpg" alt="vector_plus" style="zoom:33%;" />
+<img src="blog/pics/vector_plus.jpg" alt="vector_plus" style="zoom:33%;" />
 
 两个向量的相减会得到这两个向量指向位置的差。这在我们想要获取两点的差会非常有用。
-<img src="../blog/pics/vector_minus.jpg" alt="vector_minus" style="zoom:33%;" />
+<img src="blog/pics/vector_minus.jpg" alt="vector_minus" style="zoom:33%;" />
 
 #### 长度
 我们使用勾股定理(Pythagoras Theorem)来获取向量的长度(Length)/大小(Magnitude)。如果你把向量的x与y分量画出来，该向量会和x与y分量为边形成一个三角形:
@@ -61,7 +61,7 @@ v⋅k = ||v||⋅||k||⋅cosθ
 
 OpenGL 的模型矩阵（Model Matrix）是用于描述物体在三维空间中位置、方向和缩放的变换矩阵。它是一种通过线性变换（平移、旋转和缩放）来控制场景中物体的姿态以及相对于世界坐标系的位置的工具。
 如图所示：
-<img src="../blog/pics/opengl_matrix.jpg" alt="opengl_matrix" style="zoom:67%;" />
+<img src="blog/pics/opengl_matrix.jpg" alt="opengl_matrix" style="zoom:67%;" />
 
 首先OpenGL有个世界坐标系，我们渲染的物体就是在世界坐标系中，我们的模型需要放到世界坐标系中，那么当我们还没放的时候，模型就和世界坐标系没有联系，它就还处于自己的坐标系中，我们叫做模型坐标系、局部空间、局部坐标系，也就是图中的LOCAL SPACE。
 当我们把模型放到世界坐标系中，模型就在世界坐标系里有了坐标，也就是原来在LOCAL SPACE中的那些坐标值，变成了世界坐标系中的坐标值，帮助我们完成这个变换的就是模型矩阵，对应图中的MODEL MATRIX，于是这样我们就把模型放到了世界坐标系WORLD SPACE中。

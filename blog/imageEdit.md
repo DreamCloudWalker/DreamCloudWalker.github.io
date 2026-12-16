@@ -29,11 +29,11 @@ OpenGL 会将 NDC 坐标线性映射到视口（默认覆盖整个窗口）：
 
 从坐标来看：
 
-<img src="../blog/pics/opengl_coord2_screen_coord.png" alt="image_edit_01" style="zoom:100%;" />
+<img src="blog/pics/opengl_coord2_screen_coord.png" alt="image_edit_01" style="zoom:100%;" />
 
 经过本文Demo的代码里的模型矩阵变换，表现如图所示：其中红色框代表当前默认图片通过fitCenter计算后所处的位置。
 
-<img src="../blog/pics/opengl_coord2_screen_coord1.png" alt="image_edit_02" style="zoom:100%;" />
+<img src="blog/pics/opengl_coord2_screen_coord1.png" alt="image_edit_02" style="zoom:100%;" />
 
 ## 移动约束
 
@@ -71,7 +71,7 @@ const imgLeftBottomScreen = {
     y: (mViewportHeight - scaledDisplayedImgHeight / 2.0)
 };
 
-<img src="../blog/pics/image_edit_trans_limit_case1.png" alt="image_edit_03" style="zoom:100%;" />
+<img src="blog/pics/image_edit_trans_limit_case1.png" alt="image_edit_03" style="zoom:100%;" />
 
 再把屏幕坐标转换成OpenGL世界坐标，即可得到transX和transY的最大和最小值。
 
@@ -92,7 +92,7 @@ const imgLeftTopScreen = {
     y: scaledDisplayedImgHeight / 2.0
 };
 
-<img src="../blog/pics/image_edit_trans_limit_case2.png" alt="image_edit_04" style="zoom:100%;" />
+<img src="blog/pics/image_edit_trans_limit_case2.png" alt="image_edit_04" style="zoom:100%;" />
 
 #### 3. 缩放后图片宽小于viewportWidth,图片高大于viewportHeight
 
@@ -111,4 +111,4 @@ const imgRightBottomScreen = {
     y: (mViewportHeight - scaledDisplayedImgHeight / 2.0)
 };
 
-<img src="../blog/pics/image_edit_trans_limit_case3.png" alt="image_edit_05" style="zoom:100%;" />
+<img src="blog/pics/image_edit_trans_limit_case3.png" alt="image_edit_05" style="zoom:100%;" />
