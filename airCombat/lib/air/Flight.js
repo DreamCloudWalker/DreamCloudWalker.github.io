@@ -62,13 +62,34 @@ export const FLIGHT = {
 	// ---- 减速 / 超机动（X 减速键 + 拉杆/推杆/滚转；空中三连 A/D 桶滚）----
 	brakeSpeed: 55.0,      // 按住减速键（气动刹车）时速度趋近的目标 m/s
 	brakeTime: 0.55,       // 减速时间常数（秒）
-	cobraDur: 2.6,         // 眼镜蛇机动总时长（秒）
+	// 眼镜蛇：快速抬头 110° → 掉速到几乎为 0 → 慢慢恢复原来的飞行姿态
+	cobraUp: 0.95,         // 抬头段（秒）
+	cobraHold: 1.75,       // 90° 以上保持段（秒，此时速度已掉到失速下限）
+	cobraDown: 2.4,        // 缓慢回落恢复原姿态（秒）
+	cobraDur: 5.1,         // = up + hold + down
 	cobraPitch: 1.92,      // 机头最大上仰角（rad）≈ 110°
-	pendulumDur: 2.8,      // 钟摆机动总时长（秒）
-	pendulumAmp: 0.82,     // 机头俯仰摆幅（rad）≈ ±47°
-	pendulumPeriod: 1.12,  // 摆动周期（秒）
-	fallingDur: 3.0,       // 落叶飘总时长（秒）
-	fallingSink: 17.0,     // 落叶飘下沉速度（m/s）
+	cobraStallSpeed: 1.2,  // 失速时速度趋近的下限 m/s（几乎停住）
+	// 钟摆：像眼镜蛇一样抬头 110°，然后以飞机自身坐标做偏航左右摆动，最后缓慢回落
+	pendulumUp: 0.95,
+	pendulumSwing: 3.4,
+	pendulumDown: 2.4,
+	pendulumDur: 6.75,     // = up + swing + down
+	pendulumAmp: 1.92,     // 抬头角（rad）≈ 110°
+	pendulumYawAmp: 1.0,   // 绕机身 Y 轴的偏航摆幅（rad）≈ ±57°
+	pendulumPeriod: 2.2,   // 摆动周期（秒）
+	pendulumStallSpeed: 3.0,
+	// 落叶飘：原地失速尾旋 —— 绕机尾后方两个机身长处的固定枢轴偏航一圈
+	fallingDur: 5.6,
+	fallingPivot: 52.0,    // 枢轴到机头中心的距离（米）= 尾后 2 个机身长 + 半个机身
+	fallingTurns: 1.0,     // 尾旋圈数
+	fallingSink: 8.0,      // 下沉速度（m/s）
+	fallingRoll: 0.55,     // 失速滚转摆幅（rad）
+	// 侧视观察机位：眼镜蛇 / 钟摆 / 落叶飘期间把相机放到机体侧边跟随观察
+	sideCamDist: 46.0,
+	sideCamUp: 9.0,
+	sideCamBack: 8.0,
+	sideCamLag: 7.0,
+	// 桶滚
 	barrelDur: 1.15,       // 桶滚时长（秒）
 	barrelShift: 78.0,     // 桶滚侧向位移（米）
 	// 释放干扰弹时追尾镜头短暂后拉：让机尾后方铺开的弹幕留在画面里飘落
@@ -91,12 +112,20 @@ const _right = new Vector3();
 const _tmp = new Vector3();
 const _tmp2 = new Vector3();
 const _q = new Quaternion();
+const _q2 = new Quaternion();
 const _axisX = new Vector3( 1, 0, 0 );
 const _axisY = new Vector3( 0, 1, 0 );
 const _axisZ = new Vector3( 0, 0, 1 );
 const _worldUp = new Vector3( 0, 1, 0 );
 const _tmp3 = new Vector3();
 const _probe = new Vector3();
+// 相机计算用的临时量（不要和 _fwd/_up/_right 混用）
+const _want = new Vector3();
+const _look = new Vector3();
+const _anchor = new Vector3();
+const _sideB = new Vector3();
+const _upB = new Vector3();
+const _fwdB = new Vector3();
 
 function clampRate( v ) {
 
@@ -525,7 +554,8 @@ export class Flight {
 			type, side, t: 0, dur: 1,
 			baseQ: this.orientation.clone(),
 			speed0: this.speed,
-			prevTheta: 0, prevRoll: 0, prevYaw: 0, prevAng: 0, prevLat: 0,
+			prevTheta: 0, prevRoll: 0, prevYaw: 0, prevAng: 0, prevLat: 0, latNow: 0,
+			camSide: 1,
 		};
 
 		if ( type === 'cobra' ) {
@@ -538,11 +568,15 @@ export class Flight {
 
 			m.dur = F.pendulumDur;
 			m.amp = F.pendulumAmp;
+			m.dir = new Vector3( 0, 0, - 1 ).applyQuaternion( this.orientation ).normalize();
 
 		} else if ( type === 'falling' ) {
 
 			m.dur = F.fallingDur;
-			m.vel0 = this.velocity.clone();
+			// 原地失速尾旋的固定枢轴：在机尾后方两倍机身长处（机体系 +Z 指向机尾）
+			m.pivot = new Vector3( 0, 0, F.fallingPivot ).applyQuaternion( this.orientation ).add( this.position );
+			m.r0 = new Vector3().copy( this.position ).sub( m.pivot );
+			m.camSide = side;
 
 		} else if ( type === 'barrel' ) {
 
@@ -572,67 +606,77 @@ export class Flight {
 		const m = this.maneuver;
 		const safeDt = Math.max( dt, 1e-4 );
 		m.t += dt;
-		const u = Math.min( 1, m.t / m.dur );
+		const t = m.t;
+		const u = Math.min( 1, t / m.dur );
 		let theta = 0, roll = 0, yaw = 0, angNow = null;
 
 		if ( m.type === 'cobra' ) {
 
-			// 机头快速上仰到 ~110°、短暂保持后回落；速度矢量仍沿起始方向惯性前冲
-			const up = 0.55, holdEnd = 0.92, down = 0.95;
-			if ( m.t < up ) theta = m.amp * ( 1 - Math.pow( 1 - m.t / up, 3 ) );
-			else if ( m.t < holdEnd ) theta = m.amp;
-			else if ( m.t < holdEnd + down ) {
+			// 眼镜蛇：机头快速上仰到 ~110° → 失速掉速到几乎为 0 → 慢慢恢复原来的飞行姿态
+			const up = F.cobraUp, holdEnd = up + F.cobraHold, end = holdEnd + F.cobraDown;
+			if ( t < up ) theta = m.amp * ( 1 - Math.pow( 1 - t / up, 3 ) );
+			else if ( t < holdEnd ) theta = m.amp;
+			else if ( t < end ) {
 
-				const k = ( m.t - holdEnd ) / down;
+				const k = ( t - holdEnd ) / F.cobraDown;
 				theta = m.amp * ( 1 - k * k * ( 3 - 2 * k ) );
 
 			}
 
-			const low = 26;
-			let speed = low + ( m.speed0 - low ) * Math.exp( - m.t / 0.42 );
-			if ( m.t > holdEnd + down * 0.5 ) {
-
-				const k = Math.min( 1, ( m.t - holdEnd - down * 0.5 ) / Math.max( 0.1, m.dur - holdEnd - down * 0.5 ) );
-				speed += ( F.speed - speed ) * ( k * k * 0.5 );
-
-			}
-
-			this.speed = speed;
-			this.velocity.copy( m.dir ).multiplyScalar( speed );
+			// 速度指数衰减到失速下限（抬头几秒后几乎悬停）；动作结束后由正常飞行逻辑慢慢加速回巡航
+			this.speed = F.cobraStallSpeed + ( m.speed0 - F.cobraStallSpeed ) * Math.exp( - t / 0.42 );
+			this.velocity.copy( m.dir ).multiplyScalar( this.speed );
 			this.position.addScaledVector( this.velocity, dt );
 			this.orientation.copy( m.baseQ ).multiply( _q.setFromAxisAngle( _axisX, theta ) );
 
 		} else if ( m.type === 'pendulum' ) {
 
-			// 机头像钟摆一样上下摆动并持续掉速
-			const env = Math.sin( Math.PI * u );
-			theta = m.amp * env * Math.sin( 2 * Math.PI * m.t / F.pendulumPeriod );
-			const low = 50;
-			this.speed = low + ( m.speed0 - low ) * Math.exp( - m.t / 0.75 );
-			this.orientation.copy( m.baseQ ).multiply( _q.setFromAxisAngle( _axisX, theta ) );
+			// 钟摆：像眼镜蛇一样抬头 110°，然后以飞机自身坐标绕机身 Y 轴偏航左右摆动，最后慢慢回落
+			const up = F.pendulumUp, swingEnd = up + F.pendulumSwing, end = swingEnd + F.pendulumDown;
+			if ( t < up ) theta = m.amp * ( 1 - Math.pow( 1 - t / up, 3 ) );
+			else if ( t < swingEnd ) {
+
+				theta = m.amp;
+				const sw = ( t - up ) / F.pendulumSwing;
+				const env = Math.sin( Math.PI * sw );   // 摆动两端收幅，结束时回到中立
+				yaw = m.side * F.pendulumYawAmp * env * Math.sin( 2 * Math.PI * ( t - up ) / F.pendulumPeriod );
+
+			} else if ( t < end ) {
+
+				const k = ( t - swingEnd ) / F.pendulumDown;
+				theta = m.amp * ( 1 - k * k * ( 3 - 2 * k ) );
+
+			}
+
+			this.speed = F.pendulumStallSpeed + ( m.speed0 - F.pendulumStallSpeed ) * Math.exp( - t / 0.5 );
+			this.orientation.copy( m.baseQ )
+				.multiply( _q.setFromAxisAngle( _axisX, theta ) )
+				.multiply( _q.setFromAxisAngle( _axisY, yaw ) );
 			_fwd.set( 0, 0, - 1 ).applyQuaternion( this.orientation );
 			this.velocity.copy( _fwd ).multiplyScalar( this.speed );
 			this.position.addScaledVector( this.velocity, dt );
 
 		} else if ( m.type === 'falling' ) {
 
-			// 落叶飘：接近失速，机头微抬，绕纵轴左右摇摆并缓慢下沉
+			// 落叶飘：原地失速尾旋 —— 绕机尾后两个机身长处的固定枢轴偏航一圈，同时失速滚转 + 缓慢下沉
+			const s = u * u * ( 3 - 2 * u );
+			const phi = m.side * Math.PI * 2 * F.fallingTurns * s;
 			const env = Math.sin( Math.PI * u );
-			const osc = Math.sin( 2 * Math.PI * m.t / 1.3 );
-			theta = 0.30 * env;
-			roll = m.side * 0.95 * env * osc;
-			yaw = m.side * 0.22 * env * Math.sin( 2 * Math.PI * m.t / 1.3 + 0.9 );
-			const k = Math.exp( - m.t / 0.45 );
-			const sink = F.fallingSink * ( 1 - Math.exp( - m.t / 0.5 ) );
-			_tmp.copy( m.vel0 ).multiplyScalar( k );
-			_tmp.y = _tmp.y * k - sink;
-			this.velocity.copy( _tmp );
-			this.speed = _tmp.length();
-			this.position.addScaledVector( this.velocity, dt );
-			this.orientation.copy( m.baseQ )
-				.multiply( _q.setFromAxisAngle( _axisX, theta ) )
-				.multiply( _q.setFromAxisAngle( _axisZ, roll ) )
-				.multiply( _q.setFromAxisAngle( _axisY, yaw ) );
+			const wob = Math.sin( 2 * Math.PI * t / 1.9 );
+			roll = m.side * F.fallingRoll * env * wob;
+			theta = 0.22 * env;
+			yaw = phi;
+
+			_tmp3.copy( this.position );
+			_tmp.copy( m.r0 ).applyAxisAngle( _worldUp, phi );
+			this.position.copy( m.pivot ).add( _tmp );
+			this.position.y -= F.fallingSink * s;
+			this.velocity.copy( this.position ).sub( _tmp3 ).multiplyScalar( 1 / safeDt );
+			this.speed = this.velocity.length();
+			_q.setFromAxisAngle( _axisY, phi );   // 绕世界竖直轴偏航（枢轴在后）
+			this.orientation.copy( _q ).multiply( m.baseQ )
+				.multiply( _q2.setFromAxisAngle( _axisX, theta ) )
+				.multiply( _q2.setFromAxisAngle( _axisZ, roll ) );
 
 		} else if ( m.type === 'barrel' ) {
 
@@ -642,6 +686,7 @@ export class Flight {
 			const lat = m.shift * s;
 			const dLat = lat - m.prevLat;
 			m.prevLat = lat;
+			m.latNow = lat;
 			this.orientation.copy( m.baseQ ).multiply( _q.setFromAxisAngle( _axisZ, angNow ) );
 			this.speed = m.speed0;
 			this.position.addScaledVector( m.dir, this.speed * dt ).addScaledVector( m.moveVec, dLat );
@@ -1152,35 +1197,71 @@ export class Flight {
 
 		}
 
-		// 机体系的"后上方"偏移
-		_tmp.set( 0, F.camUp + F.flareCamUp * pulse, F.camBack + F.flareCamBack * pulse ).applyQuaternion( this.orientation );
-		// 稳态滞后补偿：指数平滑在匀速飞行下会长期偏在目标后方 v/k
-		// （118 m/s ÷ 5/s ≈ 24 m），实测相机到机身 50 m 而不是设定的 26 m ——
-		// 飞机只画出一半大。把目标点沿速度方向预推 v/k，滞后被抵消。
-		const want = _tmp.add( this.position ).addScaledVector( this.velocity, 1 / F.camLag );
+		const m = this.maneuver;
+		let camLag = F.camLag;
+		let upBasis = this.orientation;
+
+		if ( m && ( m.type === 'cobra' || m.type === 'pendulum' || m.type === 'falling' ) ) {
+
+			// 过失速机动（眼镜蛇 / 钟摆 / 落叶飘）：相机临时移到机体侧边跟随观察，动作结束自动收回尾后
+			const right = _sideB.set( 1, 0, 0 ).applyQuaternion( m.baseQ );
+			const up = _upB.set( 0, 1, 0 ).applyQuaternion( m.baseQ );
+			const fwd = _fwdB.set( 0, 0, - 1 ).applyQuaternion( m.baseQ );
+			const side = m.camSide || 1;
+			// 以动作起始姿态为基准固定观察方位（落叶飘时机体绕枢轴旋转，镜头本身不跟着翻滚）
+			_want.copy( this.position )
+				.addScaledVector( right, side * F.sideCamDist )
+				.addScaledVector( up, F.sideCamUp )
+				.addScaledVector( fwd, - F.sideCamBack );
+			_look.copy( this.position ).addScaledVector( fwd, 3 );
+			upBasis = m.baseQ;
+			camLag = F.sideCamLag;
+
+		} else if ( m && m.type === 'barrel' ) {
+
+			// 桶滚：相机留在原航迹上（忽略机身左右平移）观察飞机滚转；
+			// 平移结束动作退出后，追尾机位再平滑跟回到飞机新的尾部位置
+			const base = m.baseQ;
+			_want.set( 0, F.camUp + F.flareCamUp * pulse, F.camBack + F.flareCamBack * pulse ).applyQuaternion( base );
+			_anchor.copy( this.position ).addScaledVector( m.moveVec, - m.latNow );
+			_want.add( _anchor ).addScaledVector( m.dir, m.speed0 / camLag );
+			_look.set( 0, 0, - F.camLook ).applyQuaternion( base ).add( this.position );
+			upBasis = base;
+
+		} else {
+
+			// 机体系的"后上方"偏移
+			_want.set( 0, F.camUp + F.flareCamUp * pulse, F.camBack + F.flareCamBack * pulse ).applyQuaternion( this.orientation );
+			// 稳态滞后补偿：指数平滑在匀速飞行下会长期偏在目标后方 v/k
+			// （118 m/s ÷ 5/s ≈ 24 m），实测相机到机身 50 m 而不是设定的 26 m ——
+			// 飞机只画出一半大。把目标点沿速度方向预推 v/k，滞后被抵消。
+			_want.add( this.position ).addScaledVector( this.velocity, 1 / camLag );
+			_look.set( 0, 0, - F.camLook ).applyQuaternion( this.orientation ).add( this.position );
+			upBasis = this.orientation;
+
+		}
 
 		if ( ! this._camInit ) {
 
-			this._camPos.copy( want );
+			this._camPos.copy( _want );
 			this._camInit = true;
 
 		} else {
 
-			const k = 1 - Math.exp( - F.camLag * dt );
-			this._camPos.lerp( want, k );
+			const k = 1 - Math.exp( - camLag * dt );
+			this._camPos.lerp( _want, k );
 
 		}
 
-		// 相机"上"：世界上下与机体上下混合，滚转不至于把地平线转飞
+		// 相机"上"：世界上下与基准机体上下混合，滚转不至于把地平线转飞
 		_up.set( 0, 1, 0 );
-		_right.set( 0, 1, 0 ).applyQuaternion( this.orientation );
+		_right.set( 0, 1, 0 ).applyQuaternion( upBasis );
 		_up.lerp( _right, F.camRoll ).normalize();
 		this._camUp.lerp( _up, 1 - Math.exp( - 6 * dt ) ).normalize();
 
 		camera.position.copy( this._camPos );
 		camera.up.copy( this._camUp );
-		_tmp.set( 0, 0, - F.camLook ).applyQuaternion( this.orientation ).add( this.position );
-		camera.lookAt( _tmp );
+		camera.lookAt( _look );
 
 	}
 

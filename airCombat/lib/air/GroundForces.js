@@ -306,6 +306,8 @@ export class GroundForces {
 			burst: 0, fireT: 0, reload: rand() * 2.0,
 			// 瞄准用的"陈旧速度估计"与点射级瞄准误差（见 _aim）
 			estVel: new Vector3(), estT: 0, errYaw: 0, errElev: 0, aimDist: 0, shots: 0,
+			// 高机弹幕的"擦身而过"偏置（每轮点射换一个方位）：永远打飞机周围，不会直瞄机身中心
+			missVec: new Vector3(), missSet: false, aimPoint: new Vector3(),
 			// 防空导弹：首发冷却随机错开，避免 6 辆车同时齐射
 			samT: ( t.sam ? t.sam.cool[ 0 ] * ( 0.25 + rand() * 0.9 ) : 0 ),
 			reborn: 0,
@@ -446,6 +448,8 @@ export class GroundForces {
 		v.reload = 1.0 + Math.random() * 2.0;
 		v.errYaw = 0;
 		v.errElev = 0;
+		v.missSet = false;
+		v.missVec.set( 0, 0, 0 );
 		v.estVel.set( 0, 0, 0 );
 		v.estT = 0;
 		v.samT = v.type.sam ? v.type.sam.cool[ 0 ] * ( 0.3 + Math.random() * 0.8 ) : 0;
@@ -478,6 +482,9 @@ export class GroundForces {
 
 		_vA.copy( target );
 		if ( vel ) _vA.addScaledVector( v.estVel, Math.min( 1.2, v.pos.distanceTo( target ) / AA_MUZZLE ) );
+		// 擦身偏置：这一轮点射追着飞机周围的一个偏移点打，弹幕围着飞机炸但不会命中
+		_vA.add( v.missVec );
+		v.aimPoint.copy( _vA );
 		_vB.subVectors( _vA, v.pos );
 
 		const dist = _vB.length();
@@ -522,6 +529,7 @@ export class GroundForces {
 					v.reload = t.reload[ 0 ] + Math.random() * ( t.reload[ 1 ] - t.reload[ 0 ] );
 					v.errYaw = 0;
 					v.errElev = 0;
+					v.missSet = false;   // 下一轮点射换一个擦身方位
 
 				}
 
@@ -531,6 +539,17 @@ export class GroundForces {
 
 			v.reload -= dt;
 			if ( v.reload <= 0 && rangeOk && aligned ) {
+
+				if ( ! v.missSet ) {
+
+					// 新点射：先挑这一轮的擦身落点，再给炮塔一点时间转过去；
+					// 转到位前 aligned 为假不会开火，保证整串弹幕都不穿过机身
+					this._pickMissVec( v, target );
+					v.missSet = true;
+					v.reload = 0.45;
+					return;
+
+				}
 
 				v.burst = t.burst;
 				v.fireT = 0;
@@ -577,6 +596,21 @@ export class GroundForces {
 
 	}
 
+	// 给这一轮点射挑一个"擦身"落点：在垂直于瞄准线的平面里随机偏 30~75 m，
+	// 让高机弹幕围着飞机四周炸开而不是直瞄机身（除非飞机机动机动到自己撞进弹道）
+	_pickMissVec( v, target ) {
+
+		const ang = Math.random() * Math.PI * 2;
+		const rad = 34 + Math.random() * 42;
+		_vA.subVectors( target, v.pos );
+		_vA.y = 0;
+		if ( _vA.lengthSq() < 1e-6 ) _vA.set( 0, 0, 1 );
+		_vA.normalize();
+		v.missVec.set( - _vA.z, 0, _vA.x ).multiplyScalar( Math.cos( ang ) * rad );
+		v.missVec.y = Math.sin( ang ) * rad * 0.75;
+
+	}
+
 	_shoot( v, spread, dmg ) {
 
 		if ( ! this.weapons ) return;
@@ -586,8 +620,11 @@ export class GroundForces {
 		// 炮口在车体的右侧/左侧？直接用 gun 矩阵把 muzzle 点带出去，避免手写偏移
 		const from = v.muzzle;
 
-		// 枪管方向：gun 局部 +Z
-		_vA.set( 0, 0, 1 ).transformDirection( v.matGun ).normalize();
+		// 直接朝"擦身落点"（飞机周围的偏移点）射击：不依赖炮塔允许的 0.055 rad 对准误差，
+		// 保证整串弹幕从炮口指向飞机周围而不是机身中心（只有飞机自己机动撞进弹道才会中弹）
+		_vA.subVectors( v.aimPoint, from );
+		if ( _vA.lengthSq() < 1e-6 ) _vA.set( 0, 0, 1 );
+		_vA.normalize();
 
 		// 散布
 		const jitter = spread;
