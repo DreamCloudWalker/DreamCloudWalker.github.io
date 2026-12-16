@@ -698,6 +698,7 @@
         <script src="scene/PBRSphereModule.js"></script>
         <script src="scene/VolumeModule.js?v=vol2"></script>
         <script src="scene/RayTracingModule.js"></script>
+        <script src="scene/SoftwareRasterizerModule.js?v=sr1"></script>
         <script src="scene/FractalModule.js"></script>
         <script src="scene/HdrModule.js"></script>
         <script src="scene/GeometryShaderModule.js"></script>
@@ -789,6 +790,7 @@
                                 <li><a href="#TOC3.10" onclick="switchDemo('PBR')" data-lang="pbr_rending">PBR</a></li>
                                 <li><a href="#TOC3.11" onclick="switchDemo('Volume')" data-lang="volume_rendering">体渲染</a></li>
                                 <li><a href="#TOC3.12" onclick="switchDemo('RayTracing')" data-lang="ray_tracing">光线追踪</a></li>
+                                <li><a href="#TOC3.13" onclick="switchDemo('SoftwareRasterizer')" data-lang="software_rasterizer">软件光栅化</a></li>
                             </ul>
                         </li>
                         <li data-lang="scene_management">场景管理</li>
@@ -1885,6 +1887,28 @@ void main() {
             </div>
         </div>
         <div id="id_rt_blog"></div>
+        <div id="id_sr_demo">
+            <h4 style="width: var(--sidebar-width); background: #ffffff" data-lang="software_rasterizer">软件光栅化</h4>
+            <div style="border: 1px solid #cccccc; width: 26em; margin: 1px;">
+                <span data-lang="sr_mode">渲染阶段</span><br/>
+                <select id="id_sr_mode" onchange="updateSoftwareRasterizerOptions()">
+                    <option value="0" data-lang="sr_mode_wireframe">线框（只画三角形边）</option>
+                    <option value="1" data-lang="sr_mode_texture">填充 + 纹理</option>
+                    <option value="2" data-lang="sr_mode_phong">Phong 光照</option>
+                    <option value="3" data-lang="sr_mode_normal" selected>Phong + 法线贴图</option>
+                </select>
+            </div>
+            <div style="border: 1px solid #cccccc; width: 26em; margin: 1px;">
+                <input type="checkbox" id="id_sr_cull" checked onchange="updateSoftwareRasterizerOptions()"/><span data-lang="sr_cull">背面剔除</span><br>
+                <input type="checkbox" id="id_sr_zbuffer" checked onchange="updateSoftwareRasterizerOptions()"/><span data-lang="sr_zbuffer">深度缓冲 Z-Buffer</span><br>
+                <input type="checkbox" id="id_sr_shadow" checked onchange="updateSoftwareRasterizerOptions()"/><span data-lang="sr_shadow">阴影贴图 Shadow Map</span>
+            </div>
+            <div style="border: 1px solid #cccccc; width: 26em; margin: 1px;">
+                <span style="font-size:smaller; color:#888" data-lang="sr_hint">拖动左窗口旋转飞机，拖动右窗口旋转相机。全部三角形、纹理与阴影都由 JS 在 CPU 上逐像素计算。</span><br>
+                <span id="id_sr_status" style="font-size:smaller; color:#888"></span>
+            </div>
+        </div>
+        <div id="id_sr_blog"></div>
         <div id="id_lod_demo">
             <h4 style="width: var(--sidebar-width); background: #ffffff" data-lang="level_of_detail">LOD层次细节</h4>
             <div style="border: 1px solid #cccccc; width: 26em;">

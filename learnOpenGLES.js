@@ -180,6 +180,7 @@ var mNeedDrawPOM = false;
 var mNeedDrawPBRSphere = false;
 var mNeedDrawVolume = false;
 var mNeedDrawRayTracing = false;
+var mNeedDrawSoftwareRasterizer = false;
 var mNeedDrawFractal = false;
 var mNeedDrawHDR = false;
 var mUIHDR = null;
@@ -337,6 +338,7 @@ var mUIPOM = null;
 var mUIPBRSphere = null;
 var mUIVolume = null;
 var mUIRayTracing = null;
+var mUISoftwareRasterizer = null;
 var mUIFractal = null;
 var mUIGeomShader = null;
 var mUITessellation = null;
@@ -460,6 +462,7 @@ class GLScene extends GLCanvas {
         App.PBRSphere.init(gl);
         App.Volume.init(gl);
         App.RayTracing.init(gl);
+        App.SoftwareRasterizer.init(gl);
         App.Fractal.init(gl);
         App.Hdr.init(gl);
         App.GeometryShader.init(gl);
@@ -3109,6 +3112,7 @@ function switchDemo(demoId) {
     mNeedDrawPBRSphere = false;
     mNeedDrawVolume = false;
     mNeedDrawRayTracing = false;
+    mNeedDrawSoftwareRasterizer = false;
     mNeedDrawFractal = false;
     mNeedDrawHDR = false;
     mNeedDrawGeomShader = false;
@@ -3157,6 +3161,7 @@ function switchDemo(demoId) {
     document.getElementById("id_pbr_sphere_demo").style.display = 'none';
     document.getElementById("id_volume_demo").style.display = 'none';
     document.getElementById("id_rt_demo").style.display = 'none';
+    document.getElementById("id_sr_demo").style.display = 'none';
     document.getElementById("id_fractal_demo").style.display = 'none';
     document.getElementById("id_hdr_demo").style.display = 'none';
     document.getElementById("id_geomshader_demo").style.display = 'none';
@@ -3204,6 +3209,9 @@ function switchDemo(demoId) {
     }
     if (null != mUIRayTracing) {
         mUIRayTracing.style.display = 'none';
+    }
+    if (null != mUISoftwareRasterizer) {
+        mUISoftwareRasterizer.style.display = 'none';
     }
     if (null != mUIFractal) {
         mUIFractal.style.display = 'none';
@@ -3412,6 +3420,22 @@ function switchDemo(demoId) {
                 postProcessBlog(mUIRayTracing);
             }
             mUIRayTracing.style.display = 'block';
+            break;
+        case 'SoftwareRasterizer':
+            resumeMVPMatrix(false);
+            mNeedDrawSoftwareRasterizer = true;
+            document.getElementById("id_sr_demo").style.display = 'flex';
+            updateSoftwareRasterizerOptions();
+            App.SoftwareRasterizer.load();
+            if (null == mUISoftwareRasterizer) {
+                mUISoftwareRasterizer = document.getElementById("id_sr_blog");
+                var mr = new XMLHttpRequest();
+                mr.open('get', './blog/softwareRasterizer.md', false);
+                mr.send();
+                mUISoftwareRasterizer.innerHTML = renderMarkdown(mr.responseText);
+                postProcessBlog(mUISoftwareRasterizer);
+            }
+            mUISoftwareRasterizer.style.display = 'block';
             break;
         case 'LOD':
             // 第一人称贴地视角：相机略微下俯走在地形上，WASD 前后左右移动。
@@ -5144,7 +5168,10 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
     if (mNeedDrawRayTracing) {
         App.RayTracing.draw(gl, false);
     }
-    if (mNeedDrawLensFlare)
+    if (mNeedDrawSoftwareRasterizer) {
+        App.SoftwareRasterizer.draw(gl, false);
+    }
+    if (mNeedDrawLensFlare && !mNeedDrawSoftwareRasterizer)
         App.LensFlare.draw(gl, deltaTime);
     updateAnimQuatHtmlValue();
     mCobraAnimFrameEllapse++;
@@ -5332,6 +5359,9 @@ function drawScene(gl, basicProgram, basicTexProgram, diffuseLightingProgram, no
     }
     if (mNeedDrawRayTracing) {
         App.RayTracing.draw(gl, true);
+    }
+    if (mNeedDrawSoftwareRasterizer) {
+        App.SoftwareRasterizer.draw(gl, true);
     }
     drawArrays(gl, basicProgram, mAxisBuffer, mAxisVertices.length / 3, mGodViewProjectMatrix, gl.LINES, deltaTime);
     // 坐标轴箭头 + xyz 标注（世界坐标系，与三轴对齐）
