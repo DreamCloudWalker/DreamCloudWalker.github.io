@@ -1,6 +1,6 @@
 // 空战飞行模型 + 追尾/弹射相机 + Su-27 装配（舵面铰链、弹射座舱盖/座椅/飞行员）。
 //
-// 坐标约定沿用飞机模型：机头 -Z、上方 +Y、右翼 +X（/model/Su-27.obj 包围盒
+// 坐标约定沿用飞机模型：机头 -Z、上方 +Y、右翼 +X（/model/Su-27.glb 包围盒
 // x ∈ [-0.71, 0.71]、y ∈ [-0.19, 0.31]、z ∈ [-1.21, 0.93]，1 单位 ≈ 10 m）。
 //
 // 姿态用四元数维护（避免欧拉角万向节锁），每帧绕机体轴施加角速度；
@@ -11,10 +11,10 @@
 //   eject  座舱盖先掀飞(canopyT)，随后座椅+飞行员点火弹射，飞机失控俯冲
 //   chute  座椅到顶点后开伞，飞行员缓降；飞机已坠毁爆炸，一段时间后重生
 
-import { Group, Mesh, Quaternion, Vector3, Euler } from '../engine/index.js';
+import { Group, Mesh, Quaternion, Vector3, Euler, BufferGeometry, Float32BufferAttribute, Uint16BufferAttribute, Uint32BufferAttribute } from '../engine/index.js';
 import { standard, physical } from '../materials/Materials.js';
-import { loadOBJ } from '../engine/loaders/OBJ.js';
-import { loadTexture } from './Assets.js';
+import { loadGLB } from '../engine/loaders/GLTF.js';
+import { loadGLBImageTexture } from './Assets.js';
 
 // ---------------------------------------------------------------- 可调参数
 export const FLIGHT = {
@@ -143,16 +143,31 @@ export class Flight {
 	}
 
 	// ------------------------------------------------------------ 载入模型
-	// urls: { diffuse, normal, pilot, seat }（由 AirApp 按模块位置解析好，Flight 里不写裸相对串）
+	// model/Su-27.glb：模型与贴图合并在一个文件里。节点名、顺序、顶点数据与原 OBJ
+	// 逐顶点一致；材质名（su27body / su27glass / su27pilot / su27seat）决定部件用哪套
+	// 着色与贴图，贴图本身从 GLB 的 materials → textures → images 内嵌数据解出。
 	// opts.nmFlip: 法线贴图绿通道翻转（?nmFlip 做 A/B 用）
-	async load( objURL, urls = {}, opts = {} ) {
+	async load( glbURL, opts = {} ) {
 
-		const obj = await loadOBJ( objURL );
+		const gltf = await loadGLB( glbURL );
+		const matIndex = ( name ) => gltf.materials.findIndex( ( m ) => m && m.name === name );
+		const textureImage = ( matIdx, slot ) => {
+
+			const m = gltf.materials[ matIdx ];
+			if ( ! m ) return null;
+			const ref = slot === 'normal' ? m.normalTexture : m.pbrMetallicRoughness && m.pbrMetallicRoughness.baseColorTexture;
+			if ( ! ref ) return null;
+			const tex = gltf.textures[ ref.index ];
+			if ( ! tex ) return null;
+			return gltf.images[ tex.source !== undefined ? tex.source : 0 ] || null;
+
+		};
+		const bodyIdx = matIndex( 'su27body' ), pilotIdx = matIndex( 'su27pilot' ), seatIdx = matIndex( 'su27seat' );
 		const [ map, normalMap, pilotMap, seatMap ] = await Promise.all( [
-			loadTexture( urls.diffuse ),
-			urls.normal ? loadTexture( urls.normal, { srgb: false } ) : null,
-			urls.pilot ? loadTexture( urls.pilot ) : null,
-			urls.seat ? loadTexture( urls.seat ) : null,
+			loadGLBImageTexture( textureImage( bodyIdx, 'baseColor' ), { label: 'Su-27_diffuse' } ),
+			loadGLBImageTexture( textureImage( bodyIdx, 'normal' ), { label: 'Su-27_normal', srgb: false } ),
+			loadGLBImageTexture( textureImage( pilotIdx, 'baseColor' ), { label: 'Su-27_pilot' } ),
+			loadGLBImageTexture( textureImage( seatIdx, 'baseColor' ), { label: 'Su-27_ejectseat' } ),
 		] );
 
 		// 机身：漫反射图集 + 同布局的切线空间法线贴图（蒙皮线/铆钉）+ 清漆层。
@@ -188,7 +203,7 @@ export class Flight {
 			clearcoat: 1.0, clearcoatRoughness: 0.03, envMapIntensity: 1.5,
 			opacity: 0.5, transparent: true,
 		} );
-		// 飞行员 / 弹射座椅：OBJ 里这两件的 UV 是 0..1 全幅，为各自的贴图而做，
+		// 飞行员 / 弹射座椅：模型里这两件的 UV 是 0..1 全幅，为各自的贴图而做，
 		// 套机身图集会整片错位（这就是"UV 没对齐"的来源）。
 		const partMat = ( tex, name, roughness, metalness ) => tex ? standard( {
 			name, color: 0xffffff, roughness, metalness,
@@ -214,12 +229,49 @@ export class Flight {
 		// 弹射件：座舱盖(含玻璃) / 座椅 / 飞行员 —— 各自单独留一个网格，弹射时整体脱离机身
 		const EJECT = { Canopy01: 'canopy', Glass_Canopy01: 'canopy', Eject_Seat01: 'seat', Pilot01: 'pilot' };
 
-		for ( const part of obj.parts ) {
+		// GLB 节点 → 部件（每节点一个单材质 primitive；顶点仍在整机局部坐标系，与原 OBJ 相同）
+		const parts = [];
+		for ( const rootIndex of gltf.roots ) {
+
+			const node = gltf.nodes[ rootIndex ];
+			if ( ! node || node.mesh === undefined ) continue;
+			const mesh = gltf.meshes[ node.mesh ];
+			if ( ! mesh ) continue;
+			for ( const prim of mesh ) {
+
+				const attr = prim.attributes || {};
+				const posAttr = attr.POSITION, nrmAttr = attr.NORMAL, uvAttr = attr.TEXCOORD_0;
+				if ( ! posAttr ) continue;
+				const objectName = node.name || mesh.name || 'part';
+				if ( ! nrmAttr || ! uvAttr ) throw new Error( 'GLB 部件缺少 NORMAL / TEXCOORD_0：' + objectName );
+				const g = new BufferGeometry();
+				g.name = objectName;
+				g.setAttribute( 'position', new Float32BufferAttribute( posAttr.array, 3 ) );
+				g.setAttribute( 'normal', new Float32BufferAttribute( nrmAttr.array, 3 ) );
+				g.setAttribute( 'uv', new Float32BufferAttribute( uvAttr.array, 2 ) );
+				if ( prim.indices ) {
+
+					const idx = prim.indices.array;
+					const IdxAttr = idx instanceof Uint32Array ? Uint32BufferAttribute : Uint16BufferAttribute;
+					g.setIndex( new IdxAttr( idx, 1 ) );
+
+				}
+
+				g.computeBoundingBox();
+				g.computeBoundingSphere();
+				const matDef = prim.material !== undefined ? gltf.materials[ prim.material ] : null;
+				parts.push( { name: objectName, object: objectName, material: ( matDef && matDef.name ) || '', geometry: g } );
+
+			}
+
+		}
+
+		for ( const part of parts ) {
 
 			// 部件名如 ElevatorL01 / RudderR01：去掉左右后缀和序号得到类别
 			const kind = part.object.replace( /[LR]?\d+$/, '' );
 			const isGlass = /glass/i.test( part.object ) || /glass/i.test( part.material );
-			// 材质按 OBJ 的 usemtl 分派（比 object 名可靠）：pilot / seat 各有自己的贴图
+			// 材质按 GLB 材质名分派（比 object 名可靠）：pilot / seat 各有自己的贴图
 			const matName = part.material || '';
 			const m = new Mesh( part.geometry, isGlass ? glass
 				: /pilot$/i.test( matName ) ? pilotMat

@@ -75,12 +75,8 @@ var mRadius = 1.0;
 var mObjectBuffer = [];
 // Su-27（空战 demo 专用）：分部件加载，舵面可独立铰链偏转。仅空战 demo 用它替代 J-15，
 // 其它复用飞机的 demo 仍用 mObjectBuffer(J-15)。每个 part 附带 surfType/hingeAxis/pivot/side 元数据。
+// 模型与贴图来自单个 model/Su-27.glb，各部件自带 diffuse/normal 与材质常量贴图（见 initSu27Buffers）。
 var mSu27Buffer = [];
-var mSu27DiffuseTexture = null;
-var mSu27NormalTexture = null;
-var mSu27MetalTexture = null;
-var mSu27RoughnessTexture = null;
-var mSu27EmissiveTexture = null;
 var mObjectDiffuseTexture = null;
 var mObjectNormalTexture = null;
 var mObjectMetalnessTexture = null;
@@ -438,16 +434,6 @@ class GLScene extends GLCanvas {
         mObjectMetalnessTexture = loadTexture(gl, './texture/J-15_metalness.jpg', requestRender);
         mObjectEmissiveTexture = loadTexture(gl, './texture/J-15_emissive.jpg', requestRender);
         mObjectRoughnessTexture = loadTexture(gl, './texture/J-15_roughness.jpg', requestRender);
-        // Su-27 自带漫反射/法线贴图；金属度/粗糙度/自发光复用 J-15 的辅助贴图(避免改 PBR shader)
-        mSu27DiffuseTexture = loadTexture(gl, './texture/Su-27_diffuse.png', requestRender);
-        mSu27NormalTexture = loadTexture(gl, './texture/Su-27_normal.png', requestRender);
-        // 金属度/粗糙度/自发光：Su-27 没有配套 MR 贴图，直接复用 J-15 的会因 UV 不匹配
-        // 采到高金属度(蒙皮≈金属)，PBR 下 diffuse *= (1-metallic) 被压没 → 整机发黑。
-        // 改用 1×1 纯色常量贴图：metallic 取 .b 通道→给低金属(0.1)让漫反射显出，
-        // roughness 取 .g 通道→给中等(0.5)哑光漆面质感；自发光给全黑(不额外发光)。
-        mSu27MetalTexture = createSolidTexture(gl, 0, 0, 25, 255);      // .b=25 → metallic≈0.1
-        mSu27RoughnessTexture = createSolidTexture(gl, 0, 140, 0, 255); // .g=140 → roughness≈0.55
-        mSu27EmissiveTexture = createSolidTexture(gl, 0, 0, 0, 255);    // 不自发光
         mBrdfLutTexture = loadTexture(gl, './texture/brdfLUT.png', requestRender);
         mBackgroundTexture = loadTexture(gl, './texture/bg_sky.jpg', requestRender);
         mTerrainTexture = loadTextureByParams(gl, './texture/terrain.jpg', false, false, false, true, true, requestRender);
@@ -2470,12 +2456,17 @@ function createSolidTexture(gl, r, g, b, a) {
 }
 
 // ── Su-27（空战 demo 专用）分部件加载 ──────────────────────────────────────
-// J-15 是单一网格(整机一坨三角形汤)，无法单独转动舵面。Su-27.obj 把机身/副翼/
-// 平尾(升降舵)/垂尾(方向舵)等拆成了独立 o/g 分组，OBJLoader 会解析成 object.children
-// 里的多个 child(带 .name)。这里按 child 名字识别舵面，为每个舵面算出【铰链枢轴 +
-// 转轴】(枢轴取该部件包围盒的前缘：机头朝 -Z，故前缘在最小 z 处)，渲染时给舵面
-// child 叠加一个绕铰链的局部旋转，由飞行操纵量驱动 → 机动时舵面随动偏转。
+// J-15 是单一网格(整机一坨三角形汤)，无法单独转动舵面。Su-27.glb 保留原 OBJ 的
+// 19 个部件节点（机身/副翼/平尾(升降舵)/垂尾(方向舵)等），GLTFLoader 解析后 scene
+// 的网格节点就是各部件(带 .name)。这里按节点名字识别舵面，为每个舵面算出
+// 【铰链枢轴 + 转轴】(枢轴取该部件包围盒的前缘：机头朝 -Z，故前缘在最小 z 处)，
+// 渲染时给舵面 child 叠加一个绕铰链的局部旋转，由飞行操纵量驱动 → 机动时舵面随动偏转。
 // 模型坐标系与空战模块约定一致：机头 -Z、上 +Y、右翼 +X。
+//
+// 模型与 4 张贴图合并在一个 GLB 内：贴图不再从 texture/Su-27_*.png 单独加载，
+// 而是取 GLTFLoader 解析出的内嵌图（material.map / normalMap 的 image）上传成
+// 原生 GL 纹理。GLB 里的 UV 已是 glTF 的左上原点（导出时已按标准翻转过 V），
+// 上传时保持 UNPACK_FLIP_Y_WEBGL = false，与旧 loadTexture（给 OBJ/J-15 翻 V）相反。
 function initSu27Buffers(gl) {
     // 舵面分类：名字 → { type, axis, side }
     //   elevator(平尾/升降舵) 绕 X 轴俯仰；aileron(副翼) 绕 X 轴差动(左右反向)；
@@ -2501,37 +2492,152 @@ function initSu27Buffers(gl) {
         return null;
     }
 
-    var loader = new THREE.OBJLoader();
-    loader.load('./model/Su-27.obj', function (object) {
-        for (var i = 0; i < object.children.length; i++) {
-            var child = object.children[i];
-            var geo = child.geometry;
-            if (!geo || !geo.attributes || !geo.attributes.position) continue;
-            var vertices = geo.attributes.position;
-            var normals = geo.attributes.normal;
-            var uvCoords = geo.attributes.uv;
+    // 内嵌图片(HTMLImageElement) → 原生 GL 纹理；同一张图只上传一次。
+    var glTexCache = [];    // [{ img, tex }]
+    function imageToGLTexture(image) {
+        if (!image) return null;
+        for (var i = 0; i < glTexCache.length; i++) {
+            if (glTexCache[i].img === image) return glTexCache[i].tex;
+        }
+        var tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        // glTF 贴图以左上角为 UV 原点：保持默认不翻转，否则又会上下颠倒成"UV 没对上"。
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        // 还原全局 pixelStorei 约定(其它 loadTexture 回调仍按 flip=true 上传)
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+        if (isPowerOf2(image.width) && isPowerOf2(image.height)) {
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.generateMipmap(gl.TEXTURE_2D);
+        } else {
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        }
+        glTexCache.push({ img: image, tex: tex });
+        return tex;
+    }
+
+    var flatNormalTex = createSolidTexture(gl, 128, 128, 255, 255);   // 平坦切线空间法线
+    var noEmissiveTex = createSolidTexture(gl, 0, 0, 0, 255);         // 不自发光
+
+    // 各材质对应的原生贴图组：漫反射(内嵌图) + 法线(仅机身有) + 金属度/粗糙度常量贴图。
+    // 常量贴图通道约定与 pbr_lighting.fs 一致：metallic 取 .b，roughness 取 .g。
+    // 参数取自 GLB 的材质定义（su27body / su27pilot / su27seat / su27glass）。
+    function buildMaterialTextures(kind, material) {
+        var diffuse, normal = flatNormalTex, metal, rough;
+        if (kind === 'su27glass') {
+            // 座舱玻璃：深色半透明 + 近乎镜面（GLB: baseColor [0.043,0.071,0.094,0.5], roughness 0.04）
+            diffuse = createSolidTexture(gl, 59, 75, 85, 128);
+            rough = createSolidTexture(gl, 0, 10, 0, 255);
+            metal = createSolidTexture(gl, 0, 0, 0, 255);
+        } else if (kind === 'su27pilot') {
+            diffuse = imageToGLTexture(material && material.map && material.map.image)
+                || createSolidTexture(gl, 150, 150, 150, 255);
+            rough = createSolidTexture(gl, 0, 217, 0, 255);   // 0.85
+            metal = createSolidTexture(gl, 0, 0, 0, 255);     // 0.0
+        } else if (kind === 'su27seat') {
+            diffuse = imageToGLTexture(material && material.map && material.map.image)
+                || createSolidTexture(gl, 120, 120, 120, 255);
+            rough = createSolidTexture(gl, 0, 153, 0, 255);   // 0.6
+            metal = createSolidTexture(gl, 0, 0, 77, 255);    // 0.3
+        } else {
+            // su27body：机身/舵面/发动机/座舱盖框（漫反射图集 + 同布局法线图集）
+            diffuse = imageToGLTexture(material && material.map && material.map.image)
+                || createSolidTexture(gl, 130, 140, 120, 255);
+            var nrm = imageToGLTexture(material && material.normalMap && material.normalMap.image);
+            if (nrm) normal = nrm;
+            rough = createSolidTexture(gl, 0, 128, 0, 255);   // 0.5
+            metal = createSolidTexture(gl, 0, 0, 64, 255);    // 0.25
+        }
+        return {
+            kind: kind,
+            diffuseTexture: diffuse,
+            normalTexture: normal,
+            metalTexture: metal,
+            roughnessTexture: rough,
+            emissiveTexture: noEmissiveTex,
+        };
+    }
+
+    var loader = new THREE.GLTFLoader();
+    loader.load('./model/Su-27.glb', function (gltf) {
+        // GLB 材质名决定贴图归属；若材质缺失则按节点名兜底
+        function resolveKind(node, material) {
+            var mn = (material && material.name) || '';
+            if (mn === 'su27body' || mn === 'su27pilot' || mn === 'su27seat' || mn === 'su27glass') return mn;
+            var n = (node.name || '').toLowerCase();
+            if (n.indexOf('pilot') >= 0) return 'su27pilot';
+            if (n.indexOf('seat') >= 0) return 'su27seat';
+            if (n.indexOf('glass') >= 0) return 'su27glass';
+            return 'su27body';
+        }
+        // 同一材质(机身 14 个部件共用)只建一套原生纹理
+        var matCache = [];   // [{ material, texSet }]
+        function texturesFor(node, material) {
+            for (var i = 0; i < matCache.length; i++) {
+                if (matCache[i].material === material) return matCache[i].texSet;
+            }
+            var kind = resolveKind(node, material);
+            var set = buildMaterialTextures(kind, material);
+            matCache.push({ material: material, texSet: set });
+            return set;
+        }
+
+        gltf.scene.traverse(function (node) {
+            if (!node.isMesh || !node.geometry) return;
+            var geo = node.geometry;
+            var posAttr = geo.attributes.position;
+            if (!posAttr) return;
+            var nrmAttr = geo.attributes.normal;
+            var uvAttr = geo.attributes.uv;
+            var indexAttr = geo.index;
+
+            // 现有绘制路径用 gl.drawArrays(非索引)：把 GLB 的索引展开成非索引顶点数组
+            var vertCount = indexAttr ? indexAttr.count : posAttr.count;
+            var positions = new Float32Array(vertCount * 3);
+            var normals = new Float32Array(vertCount * 3);
+            var uvs = new Float32Array(vertCount * 2);
+            for (var k = 0; k < vertCount; k++) {
+                var vi = indexAttr ? indexAttr.getX(k) : k;
+                positions[k * 3]     = posAttr.getX(vi);
+                positions[k * 3 + 1] = posAttr.getY(vi);
+                positions[k * 3 + 2] = posAttr.getZ(vi);
+                if (nrmAttr) {
+                    normals[k * 3]     = nrmAttr.getX(vi);
+                    normals[k * 3 + 1] = nrmAttr.getY(vi);
+                    normals[k * 3 + 2] = nrmAttr.getZ(vi);
+                } else {
+                    normals[k * 3 + 1] = 1.0;
+                }
+                if (uvAttr) {
+                    uvs[k * 2]     = uvAttr.getX(vi);
+                    uvs[k * 2 + 1] = uvAttr.getY(vi);
+                }
+            }
 
             var positionBuffer = gl.createBuffer();
             gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
-            gl.bufferData(gl.ARRAY_BUFFER, vertices.array, gl.STATIC_DRAW);
+            gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
 
             var normalBuffer = gl.createBuffer();
-            if (normals) {
-                gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffer);
-                gl.bufferData(gl.ARRAY_BUFFER, normals.array, gl.STATIC_DRAW);
-            }
+            gl.bindBuffer(gl.ARRAY_BUFFER, normalBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, normals, gl.STATIC_DRAW);
 
             var uvBuffer = gl.createBuffer();
-            if (uvCoords) {
-                gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffer);
-                gl.bufferData(gl.ARRAY_BUFFER, uvCoords.array, gl.STATIC_DRAW);
-            }
+            gl.bindBuffer(gl.ARRAY_BUFFER, uvBuffer);
+            gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STATIC_DRAW);
 
             // 包围盒：舵面铰链枢轴与弹射件局部中心都需要
-            var src = vertices.array;
             var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
-            for (var v = 0; v < src.length; v += 3) {
-                var x = src[v], y = src[v + 1], z = src[v + 2];
+            for (var v = 0; v < positions.length; v += 3) {
+                var x = positions[v], y = positions[v + 1], z = positions[v + 2];
                 if (x < minX) minX = x; if (x > maxX) maxX = x;
                 if (y < minY) minY = y; if (y > maxY) maxY = y;
                 if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
@@ -2539,25 +2645,36 @@ function initSu27Buffers(gl) {
             var center = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
 
             // 舵面元数据：铰链枢轴取该部件包围盒前缘(min z)，转轴按类型
-            var surf = classify(child.name);
+            var surf = classify(node.name);
             if (surf) {
                 // 枢轴：翼展/竖向取中点，沿机身方向取前缘(靠机头，z 最小)
                 surf.pivot = [(minX + maxX) / 2, (minY + maxY) / 2, minZ];
             }
 
+            var material = Array.isArray(node.material) ? node.material[0] : node.material;
+            var texSet = texturesFor(node, material);
+
             mSu27Buffer.push({
                 position: positionBuffer,
-                normal: normals ? normalBuffer : null,
-                uv: uvCoords ? uvBuffer : null,
-                drawCnt: vertices.count,
+                normal: normalBuffer,
+                uv: uvBuffer,
+                drawCnt: vertCount,
                 surf: surf,          // null=固定件；否则 { type, axis, side, pivot }
-                ejectType: classifyEject(child.name),   // 'canopy'|'seat'|'pilot'|null
+                ejectType: classifyEject(node.name),   // 'canopy'|'seat'|'pilot'|null
                 center: center,      // 部件局部包围盒中心(弹射世界变换用)
-                name: child.name,
+                name: node.name,
+                material: texSet.kind,
+                diffuseTexture: texSet.diffuseTexture,
+                normalTexture: texSet.normalTexture,
+                metalTexture: texSet.metalTexture,
+                roughnessTexture: texSet.roughnessTexture,
+                emissiveTexture: texSet.emissiveTexture,
             });
-        }
+        });
         requestRender();
-    }, function () {}, function () {});
+    }, undefined, function (e) {
+        console.error('Su-27 模型载入失败 ./model/Su-27.glb', e);
+    });
 }
 
 // 计算某部件的铰链局部矩阵(在模型局部空间，drawObject 会在缩放之后右乘它)：
@@ -4422,6 +4539,15 @@ function calcSquareProgress(progress) {
     return progress * progress;
 }
 
+// 画单个 Su-27 部件：用该部件自己的贴图组(GLB 内嵌的机身/飞行员/座椅图 + 材质常量贴图)。
+function drawSu27Part(gl, part, deltaTime, isGodView, hingeMatrix, modelOverride) {
+    drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), part,
+        part.diffuseTexture, part.normalTexture,
+        part.metalTexture, part.roughnessTexture, part.emissiveTexture,
+        mBrdfLutTexture, mBackgroundTexture, part.drawCnt, deltaTime, false, isGodView,
+        hingeMatrix, modelOverride);
+}
+
 // 绘制战机模型：空战 demo 用分部件的 Su-27(舵面随机动偏转)，其它 demo 仍用 J-15 单一网格。
 // isGodView=true 时画到右侧上帝视角视口。
 function drawFighterModel(gl, deltaTime, isGodView) {
@@ -4429,34 +4555,40 @@ function drawFighterModel(gl, deltaTime, isGodView) {
     if (mNeedDrawAirCombat && mSu27Buffer.length > 0) {
         var ejecting = App.AirCombat.isEjecting && App.AirCombat.isEjecting();
         var bodyVisible = !ejecting || (App.AirCombat.isPlaneBodyVisible && App.AirCombat.isPlaneBodyVisible());
-        for (var i = 0; i < mSu27Buffer.length; i++) {
-            var part = mSu27Buffer[i];
-            // 弹射件(座舱盖/座椅/飞行员)：一旦脱离机身，用各自世界矩阵独立绘制。
-            if (ejecting && part.ejectType) {
-                var wm = App.AirCombat.getEjectPartMatrix(part.ejectType, part.center);
-                if (wm) {
-                    drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), part,
-                        mSu27DiffuseTexture, mSu27NormalTexture,
-                        mSu27MetalTexture, mSu27RoughnessTexture, mSu27EmissiveTexture,
-                        mBrdfLutTexture, mBackgroundTexture, part.drawCnt, deltaTime, false, isGodView, null, wm);
+        // 分两趟画：先不透明件（机身/舵面/发动机/座舱框/座椅/飞行员），最后画玻璃件。
+        // 玻璃开 alpha 混合且不写深度，放在最后才能正确透出座舱里的座椅、飞行员和机身。
+        for (var pass = 0; pass < 2; pass++) {
+            var isGlassPass = pass === 1;
+            if (isGlassPass) {
+                gl.enable(gl.BLEND);
+                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                gl.depthMask(false);
+            }
+            for (var i = 0; i < mSu27Buffer.length; i++) {
+                var part = mSu27Buffer[i];
+                if ((part.material === 'su27glass') !== isGlassPass) continue;
+                // 弹射件(座舱盖/座椅/飞行员)：一旦脱离机身，用各自世界矩阵独立绘制。
+                if (ejecting && part.ejectType) {
+                    var wm = App.AirCombat.getEjectPartMatrix(part.ejectType, part.center);
+                    if (wm) {
+                        drawSu27Part(gl, part, deltaTime, isGodView, null, wm);
+                        continue;
+                    }
+                    // wm=null：该弹射件仍在机舱里(座舱盖弹飞段的座椅/飞行员)，随机身一起画。
+                    // 落到下面机身路径；但机身已隐藏(坠地)时则不画。
+                    if (!bodyVisible) continue;
+                    drawSu27Part(gl, part, deltaTime, isGodView, null, null);
                     continue;
                 }
-                // wm=null：该弹射件仍在机舱里(座舱盖弹飞段的座椅/飞行员)，随机身一起画。
-                // 落到下面机身路径；但机身已隐藏(坠地)时则不画。
-                if (!bodyVisible) continue;
-                drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), part,
-                    mSu27DiffuseTexture, mSu27NormalTexture,
-                    mSu27MetalTexture, mSu27RoughnessTexture, mSu27EmissiveTexture,
-                    mBrdfLutTexture, mBackgroundTexture, part.drawCnt, deltaTime, false, isGodView, null);
-                continue;
+                // 机身固定件：坠地爆炸后隐藏；非弹射期正常画
+                if (ejecting && !bodyVisible) continue;
+                var hinge = su27PartHingeMatrix(part);   // 舵面→铰链矩阵；固定件→null
+                drawSu27Part(gl, part, deltaTime, isGodView, hinge, null);
             }
-            // 机身固定件：坠地爆炸后隐藏；非弹射期正常画
-            if (ejecting && !bodyVisible) continue;
-            var hinge = su27PartHingeMatrix(part);   // 舵面→铰链矩阵；固定件→null
-            drawObject(gl, mPBRLightProgram, App.Shadow.getProgram(), part,
-                mSu27DiffuseTexture, mSu27NormalTexture,
-                mSu27MetalTexture, mSu27RoughnessTexture, mSu27EmissiveTexture,
-                mBrdfLutTexture, mBackgroundTexture, part.drawCnt, deltaTime, false, isGodView, hinge);
+            if (isGlassPass) {
+                gl.depthMask(true);
+                gl.disable(gl.BLEND);
+            }
         }
         return;
     }

@@ -65,16 +65,12 @@ const _hudP = new Vector3();
 const _hudQ = new Quaternion();
 const _scr = { x: 0, y: 0, z: 0 };
 
-// 飞机模型/贴图在仓库根目录，而本文件在 airCombat/lib/air/ —— 必须按 **模块自身**
-// 位置解析路径。写成裸相对串的话 fetch 会相对 document（airCombatWebGPU.html）解析：
-// 站点部署在根目录时 `../../../` 被裁掉刚好落在正确位置（能侥幸跑通），
-// 一旦挂到子路径（DreamSite 的 /dreamCloudWalker/）就会越过挂载点 404。
-const MODEL_URL = new URL( '../../../model/Su-27.obj', import.meta.url ).href;
-const TEX_URL = new URL( '../../../texture/Su-27_diffuse.png', import.meta.url ).href;
-// 法线贴图与漫反射同布局（蒙皮线/铆钉）；飞行员与弹射座椅各有自己的贴图（OBJ 里它们的 UV 是 0..1 全幅）
-const NORMAL_URL = new URL( '../../../texture/Su-27_normal.png', import.meta.url ).href;
-const PILOT_URL = new URL( '../../../texture/Su-27_pilot.png', import.meta.url ).href;
-const SEAT_URL = new URL( '../../../texture/Su-27_ejectseat.png', import.meta.url ).href;
+// 飞机模型与全部贴图（漫反射/法线/飞行员/弹射座椅）已打包成单个 GLB（位于仓库根 model/），
+// 而本文件在 airCombat/lib/air/ —— 必须按 **模块自身** 位置解析路径。写成裸相对串的话
+// fetch 会相对 document（airCombatWebGPU.html）解析：站点部署在根目录时 `../../../` 被裁掉
+// 刚好落在正确位置（能侥幸跑通），一旦挂到子路径（DreamSite 的 /dreamCloudWalker/）就会
+// 越过挂载点 404。
+const MODEL_URL = new URL( '../../../model/Su-27.glb', import.meta.url ).href;
 
 // 弹射各阶段的屏幕提示
 const TIPS = {
@@ -276,9 +272,7 @@ fn terrainWetness( xz: vec2f, h: f32 ) -> vec2f {
 		this.flight = new Flight( { scene, terrainData: this.terrainData, fx: this.fx } );
 		try {
 
-			await this.flight.load( MODEL_URL, {
-				diffuse: TEX_URL, normal: NORMAL_URL, pilot: PILOT_URL, seat: SEAT_URL,
-			}, { nmFlip: qs.has( 'nmFlip' ) } );
+			await this.flight.load( MODEL_URL, { nmFlip: qs.has( 'nmFlip' ) } );
 
 		} catch ( e ) {
 
