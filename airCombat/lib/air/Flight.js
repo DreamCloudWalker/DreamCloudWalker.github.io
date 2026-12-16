@@ -251,7 +251,11 @@ export class Flight {
 				g.setAttribute( 'uv', new Float32BufferAttribute( uvAttr.array, 2 ) );
 				if ( prim.indices ) {
 
-					const idx = prim.indices.array;
+					// loadGLB 的 prim.indices 已经是裸的 Uint16Array/Uint32Array（loader 内部
+					// 做过 read( accessor ).array），不是 { array, itemSize } 包装对象。
+					// 这里若再取 .array 会得到 undefined → Uint16Array(undefined) 变成空索引，
+					// GPU 收到 drawIndexed(0)，飞机只剩尾焰（顶点属性那几个才是包装对象）。
+					const idx = prim.indices;
 					const IdxAttr = idx instanceof Uint32Array ? Uint32BufferAttribute : Uint16BufferAttribute;
 					g.setIndex( new IdxAttr( idx, 1 ) );
 
