@@ -75,7 +75,8 @@ export const FLIGHT = {
 	cobraSink: 3.5,        // 仰角到 110° 后的缓慢下降速度 m/s
 	cobraSinkBlend: 0.45,  // 到 110° 后由爬升过渡到下降的时间（秒）
 	// 钟摆：与眼镜蛇相同的抬头 / 掉速 / 先升后降 / 快速改平流程，
-	// 但整个过程中同时绕世界竖直轴偏航一整圈（360°），完成时回到原航向
+	// 但整个过程中同时绕飞机模型自身坐标的 +Y 轴（机体 up 轴，随抬头一起倾斜）偏航一整圈（360°），
+	// 完成时回到原航向/原姿态
 	pendulumPitch: 1.92,   // 抬头角（rad）≈ 110°
 	pendulumYawTurns: 1.0, // 偏航圈数：完成动作时正好偏航一圈
 	// 落叶飘：原地失速尾旋 —— 绕机尾后方两个机身长处的固定枢轴偏航一圈
@@ -668,7 +669,7 @@ export class Flight {
 		} else if ( m.type === 'pendulum' ) {
 
 			// 钟摆：与眼镜蛇相同的抬头 / 掉速 / 先缓升后缓降 / 快速改平；
-			// 同时整个动作过程绕世界竖直轴偏航一整圈（smoothstep 缓入缓出），完成时回到原航向
+			// 同时整个动作过程绕飞机模型自身坐标的 +Y 轴（机体 up 轴，随抬头倾斜）偏航一整圈，完成时回到原航向
 			if ( t < up ) theta = m.amp * ( 1 - Math.pow( 1 - t / up, 3 ) );
 			else if ( t < holdEnd ) theta = m.amp;
 			else theta = m.amp * ( 1 - this._recoverK( t, holdEnd ) );
@@ -678,13 +679,14 @@ export class Flight {
 
 			const prof = this._stallProfile( t, m.speed0 );
 			this.speed = prof.speed;
-			// 航向跟着偏航转：速度沿水平航向（绕世界竖轴转 yaw），不沿机头
-			this.velocity.copy( m.dir ).applyAxisAngle( _worldUp, yaw ).multiplyScalar( this.speed );
+			// 位移与眼镜蛇一致：沿原航向缓慢前进，先缓升后缓降（偏航只改姿态，不改变飞行轨迹）
+			this.velocity.copy( m.dir ).multiplyScalar( this.speed );
 			this.velocity.y += prof.vy;
 			this.position.addScaledVector( this.velocity, dt );
-			_q.setFromAxisAngle( _worldUp, yaw );
-			this.orientation.copy( _q ).multiply( m.baseQ )
-				.multiply( _q2.setFromAxisAngle( _axisX, theta ) );
+			// 机体坐标内先抬头 Rx(theta) 再绕自身 Y 轴偏航 Ry(yaw)：旋转轴是飞机模型自己的 +Y
+			this.orientation.copy( m.baseQ )
+				.multiply( _q.setFromAxisAngle( _axisX, theta ) )
+				.multiply( _q2.setFromAxisAngle( _axisY, yaw ) );
 
 		} else if ( m.type === 'falling' ) {
 
