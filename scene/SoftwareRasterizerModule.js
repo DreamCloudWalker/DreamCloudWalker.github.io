@@ -69,6 +69,21 @@ App.SoftwareRasterizer = (function () {
     var _lightDir = vec3.normalize(vec3.create(), vec3.fromValues(-0.15, 0.95, 0.9));
     var _lightPos = vec3.scale(vec3.create(), _lightDir, 4.0);
 
+    // 教学步骤：0=第一步彩色三角形 1=第二步 Su-27 飞机
+    var _step = 0;
+
+    // 第一步：一个彩色三角形的 3 个顶点与 3 个顶点颜色
+    var _triVerts = new Float32Array([
+         0.00,  1.05, 0.0,
+        -1.15, -0.85, 0.0,
+         1.15, -0.85, 0.0,
+    ]);
+    var _triColors = new Float32Array([
+        0.95, 0.22, 0.22,   // 顶部：红
+        0.22, 0.85, 0.35,   // 左下：绿
+        0.22, 0.45, 0.95,   // 右下：蓝
+    ]);
+
     // 选项
     var _mode = 3;          // 0=线框 1=纹理 2=Phong 3=Phong+法线贴图
     var _cull = true;       // 背面剔除
@@ -864,6 +879,80 @@ App.SoftwareRasterizer = (function () {
         }
     }
 
+    // 第一步：把一个彩色三角形光栅化到像素缓冲里
+    // 核心只有三步：顶点变换到屏幕 -> 包围盒 + 边函数判断像素是否在三角形内 ->
+    // 用重心坐标 (b0,b1,b2) 混合三个顶点的颜色并写入像素。
+    function _renderColorTriangle(vp, w, h) {
+        var m = mat4.create();
+        mat4.rotateY(m, m, mYawing);
+        mat4.rotateX(m, m, mPitching);
+        mat4.rotateZ(m, m, mRolling);
+        mat4.scale(m, m, [1.45, 1.45, 1.45]);
+
+        var verts = _triVerts;
+        var colors = _triColors;
+        var xs = [0, 0, 0], ys = [0, 0, 0];
+        for (var i = 0; i < 3; i++) {
+            var x = verts[i * 3], y = verts[i * 3 + 1], z = verts[i * 3 + 2];
+            var wx = m[0] * x + m[4] * y + m[8] * z + m[12];
+            var wy = m[1] * x + m[5] * y + m[9] * z + m[13];
+            var wz = m[2] * x + m[6] * y + m[10] * z + m[14];
+            var cw = vp[3] * wx + vp[7] * wy + vp[11] * wz + vp[15];
+            if (cw <= 0.001) return;   // 三角形转到相机后面时直接跳过
+            var inv = 1.0 / cw;
+            var ndcx = (vp[0] * wx + vp[4] * wy + vp[8] * wz + vp[12]) * inv;
+            var ndcy = (vp[1] * wx + vp[5] * wy + vp[9] * wz + vp[13]) * inv;
+            xs[i] = (ndcx * 0.5 + 0.5) * w;
+            ys[i] = (1.0 - (ndcy * 0.5 + 0.5)) * h;
+        }
+
+        var x0 = xs[0], y0 = ys[0], x1 = xs[1], y1 = ys[1], x2 = xs[2], y2 = ys[2];
+        var area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+        if (area === 0) return;
+
+        var minX = Math.floor(Math.min(x0, x1, x2));
+        var maxX = Math.ceil(Math.max(x0, x1, x2));
+        var minY = Math.floor(Math.min(y0, y1, y2));
+        var maxY = Math.ceil(Math.max(y0, y1, y2));
+        if (maxX < 0 || minX >= w || maxY < 0 || minY >= h) return;
+        if (minX < 0) minX = 0; if (maxX >= w) maxX = w - 1;
+        if (minY < 0) minY = 0; if (maxY >= h) maxY = h - 1;
+
+        var sgn = area < 0 ? -1.0 : 1.0;
+        var invA = 1.0 / (area * sgn);
+        var A0 = -(y2 - y1) * sgn, B0 = (x2 - x1) * sgn, C0 = ((y2 - y1) * x1 - (x2 - x1) * y1) * sgn;
+        var A1 = -(y0 - y2) * sgn, B1 = (x0 - x2) * sgn, C1 = ((y0 - y2) * x2 - (x0 - x2) * y2) * sgn;
+        var A2 = -(y1 - y0) * sgn, B2 = (x1 - x0) * sgn, C2 = ((y1 - y0) * x0 - (x1 - x0) * y0) * sgn;
+        var row0 = A0 * (minX + 0.5) + B0 * (minY + 0.5) + C0;
+        var row1 = A1 * (minX + 0.5) + B1 * (minY + 0.5) + C1;
+        var row2 = A2 * (minX + 0.5) + B2 * (minY + 0.5) + C2;
+
+        var c0r = colors[0], c0g = colors[1], c0b = colors[2];
+        var c1r = colors[3], c1g = colors[4], c1b = colors[5];
+        var c2r = colors[6], c2g = colors[7], c2b = colors[8];
+        var pix32 = _pix32;
+
+        for (var py = minY; py <= maxY; py++) {
+            var w0 = row0, w1 = row1, w2 = row2;
+            var rowBase = py * w;
+            for (var px = minX; px <= maxX; px++) {
+                if (w0 >= 0 && w1 >= 0 && w2 >= 0) {
+                    var b0 = w0 * invA, b1 = w1 * invA, b2 = w2 * invA;
+                    // 重心坐标插值顶点颜色
+                    var r = (b0 * c0r + b1 * c1r + b2 * c2r) * 255.0;
+                    var g = (b0 * c0g + b1 * c1g + b2 * c2g) * 255.0;
+                    var b = (b0 * c0b + b1 * c1b + b2 * c2b) * 255.0;
+                    var ir = (r > 255 ? 255 : r) | 0;
+                    var ig = (g > 255 ? 255 : g) | 0;
+                    var ib = (b > 255 ? 255 : b) | 0;
+                    pix32[rowBase + px] = 0xff000000 | (ib << 16) | (ig << 8) | ir;
+                }
+                w0 += A0; w1 += A1; w2 += A2;
+            }
+            row0 += B0; row1 += B1; row2 += B2;
+        }
+    }
+
     function _renderView(w, h, view, proj, camX, camY, camZ, isGodView) {
         _ensureBuffers(w, h);
 
@@ -877,12 +966,20 @@ App.SoftwareRasterizer = (function () {
             var bgColor = 0xff000000 | (bb << 16) | (bg << 8) | br;
             pix32.fill(bgColor, by * w, (by + 1) * w);
         }
+
+        var vp = mat4.create();
+        mat4.multiply(vp, proj, view);
+
+        // 第一步：只画一个彩色三角形
+        if (_step === 0) {
+            _renderColorTriangle(vp, w, h);
+            return;
+        }
+
         if (_useZ) _zbuf.fill(1.0);
 
         // 2) 模型矩阵与顶点变换
         var model = _buildModelMatrix();
-        var vp = mat4.create();
-        mat4.multiply(vp, proj, view);
         _prepareVertices(model, vp);
 
         // 3) 需要时生成阴影深度图（左右视口共用同一张，模型没变就复用）
@@ -1163,7 +1260,8 @@ App.SoftwareRasterizer = (function () {
     }
 
     function _draw(gl, isGodView) {
-        if (!_programInfo || _loadState !== 'ready') return;
+        if (!_programInfo) return;
+        if (_step === 1 && _loadState !== 'ready') return;
 
         var view = isGodView ? mGodViewMatrix : mViewMatrix;
         var proj = isGodView ? mGodProjectionMatrix : mProjectionMatrix;
@@ -1216,6 +1314,7 @@ App.SoftwareRasterizer = (function () {
         draw: function (gl, isGodView) {
             _draw(gl, isGodView);
         },
+        setStep: function (v) { _step = v; },
         setMode: function (v) { _mode = v; },
         setCull: function (v) { _cull = v; },
         setZBuffer: function (v) { _useZ = v; },
@@ -1225,6 +1324,8 @@ App.SoftwareRasterizer = (function () {
 
 // ── 全局包装函数 ──
 function updateSoftwareRasterizerOptions() {
+    var stepEl = document.getElementById('id_sr_step');
+    var step = stepEl ? parseInt(stepEl.value, 10) : 0;
     var modeEl = document.getElementById('id_sr_mode');
     var mode = modeEl ? parseInt(modeEl.value, 10) : 3;
     var cullEl = document.getElementById('id_sr_cull');
@@ -1234,10 +1335,21 @@ function updateSoftwareRasterizerOptions() {
     var shadowEl = document.getElementById('id_sr_shadow');
     var shadow = shadowEl ? shadowEl.checked : true;
 
+    App.SoftwareRasterizer.setStep(step);
     App.SoftwareRasterizer.setMode(mode);
     App.SoftwareRasterizer.setCull(cull);
     App.SoftwareRasterizer.setZBuffer(zbuf);
     App.SoftwareRasterizer.setShadow(shadow);
+
+    // 第一步只显示三角形；第二步才显示飞机相关的渲染阶段和开关
+    var planePanel = document.getElementById('id_sr_plane_panel');
+    if (planePanel) planePanel.style.display = (step === 1) ? 'block' : 'none';
+    var hintTri = document.getElementById('id_sr_hint_triangle');
+    if (hintTri) hintTri.style.display = (step === 0) ? 'inline' : 'none';
+    var hintPlane = document.getElementById('id_sr_hint_plane');
+    if (hintPlane) hintPlane.style.display = (step === 1) ? 'inline' : 'none';
+
+    if (step === 1) App.SoftwareRasterizer.load();
 
     requestRender();
 }

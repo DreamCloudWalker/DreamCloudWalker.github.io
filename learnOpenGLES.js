@@ -3426,7 +3426,6 @@ function switchDemo(demoId) {
             mNeedDrawSoftwareRasterizer = true;
             document.getElementById("id_sr_demo").style.display = 'flex';
             updateSoftwareRasterizerOptions();
-            App.SoftwareRasterizer.load();
             if (null == mUISoftwareRasterizer) {
                 mUISoftwareRasterizer = document.getElementById("id_sr_blog");
                 var mr = new XMLHttpRequest();
